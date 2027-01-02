@@ -1,6 +1,6 @@
 # Current performance baseline
 
-Reconciled 1 January 2027. Native HIP prefix baseline: H8g
+Reconciled 2 January 2027. Native HIP prefix baseline: H8g
 direct export screen vs H8f `9c8046eb`.
 This is the measured-result entrance, not a second handoff or priority
 queue. See the [current handoff](CURRENT_HANDOFF.md) and
@@ -18,10 +18,14 @@ range. These are different measures, not percentages of overall completion.
   C1 1K and 2K +32 in both storage-bound orders with identical text.
   Q4 closed most of the gap but still trailed; both IQ files lost.
 - [27B and Qwen4 ROCm GGUF](#large-gguf-serving-on-x2): Q8, Q4, IQ2 and
-  IQ1 lost at C1 1K and 2K +32. First text accounts for most of the gap.
+  IQ1 lost at C1 1K and 2K +32. First text accounts for most of the gap:
+  190.65 of 196.24 s on [27B Q8 at 16K](#qwen38-27b-hip-extended-histories)
+  and 22.57 of 26.78 s on [routed Q8 at 2K](#qwen4-35b-a3b-rocm).
 - [Qwen4 Q4 ROCm](#qwen4-35b-a3b-rocm): batching expert projections,
-  pooled keys and attention cut 1K/2K +32 from 96/257 to 46/79 s.
-  Same replies as llama.cpp (1.80/2.56 s). Separate [weight placement](#hip-window-weight-placement)
+  pooled keys and attention cut 1K/2K +32 from 96/257 to 46/79 s,
+  then resident turns to 30/46 s and shared window uploads and half
+  bands to 17/26 s. Same replies as llama.cpp (1.77/2.56 s). Separate
+  [weight placement](#hip-window-weight-placement)
   comparison at 2,082+8: 1,723 → 367 s.
 - [31 Dec Q1_0 CPU](#cpu-one-bit-and-vector-readout): both 2B C1 lengths
   and 0.8B at 2K beat llama.cpp on elapsed time in both orders; 0.8B at
@@ -49,14 +53,15 @@ range. These are different measures, not percentages of overall completion.
   continuations limit the comparison. [CPU GGUF](#packed-gguf-cpu-forward)
   gained from grouped attention; later bit-exact replay did not retime
   the engines.
-- [Qwen4 CPU](#split-gguf-source-access): faster Q4 prefill and lower
-  logical feedback reads in separate Rust comparisons. SDK pressure
+- [Qwen4 CPU](#qwen4-35b-a3b-cpu): Q4 led fresh llama.cpp on first
+  text and elapsed at 1K and 2K +32, not decode. Different replies,
+  one pair per length. IQ1 still lost through 8K. SDK pressure
   and release checks are not benchmarks. No matched vLLM results for
   these GGUFs or [dynamic FP8](#dynamic-fp8-cpu-diagnostic).
 
 ## Speed differences by workload
 
-X2 through 1 January. Latest comparable runs **per workload**, not one
+X2 through 2 January. Latest comparable runs **per workload**, not one
 build rerun on the full matrix. C = simultaneous requests. Use the linked
 measurements for raw rates, first text, post-first delivery, stream gaps,
 memory, stop reasons, profiles and placement. A speed lead does not imply
@@ -110,7 +115,7 @@ head-to-head; it spans all combinations of the newer and control times.
 No ratio on mismatched work. CPU and HIP are separate comparisons.
 
 At C1 1K/2K, the 20 GGUF files × two backends × two lengths below
-produced **5 ZG leads, 1 split, 74 llama.cpp leads** in the latest
+produced **7 ZG leads, 1 split, 72 llama.cpp leads** in the latest
 head-to-heads. Some have only one order. This counts exact files, not
 the 40 configuration families, and excludes later standalone reruns.
 
@@ -123,13 +128,13 @@ UD-Q2_K_XL, IQ1 = IQ1_M, Q1 = Q1_0. Do not pool variants.
 | Model · file | CPU 1K | CPU 2K | HIP 1K | HIP 2K |
 | --- | ---: | ---: | ---: | ---: |
 | 0.8B Q8 | 1.48–1.71 → 1.06–1.21 | 1.78–1.91 → 1.15–1.26 | 9.32–9.80 → 8.39–8.77 | 13.70–13.78 → 11.23–11.51 |
-| 0.8B Q4 | 1.24–1.40 | 1.23–1.41 | 9.50–9.71 → 5.85–6.03 | 12.39–12.68 → 6.99–7.09 |
+| 0.8B Q4 | 1.24–1.40 | 1.23–1.41 | 9.50–9.71 → 6.13–6.23 | 12.39–12.68 → 4.66–4.72 |
 | 0.8B IQ2 | 2.94–3.01 → 1.73–1.79 | 2.95–3.54 → 1.57–1.91 | 9.10–9.15 → 6.81–6.95 | 11.44–11.69 → 7.85–8.07 |
 | 0.8B Q2 | 1.79–2.00 → 1.61–1.89 | 2.07–2.35 → 1.80–2.05 | 8.68–8.70 | 10.77–11.25 |
 | 0.8B IQ1 | 2.80–2.89 → 2.18–2.44 | 3.00–3.08 → 2.39–2.43 | 9.69–9.79 | 11.99–12.20 |
 | 0.8B Q1 | split¹ | **ZG 1.03–1.07** | 9.38–9.58 | 12.08–12.33 |
-| 2B Q8 | 1.26–1.33 → 1.11–1.14 | 1.27–1.42 → 1.07–1.16 | 4.66–6.08 → 3.50–4.55 | 8.38–8.54 → 5.85–5.90 |
-| 2B Q4 | 1.64–1.76 → 1.27–1.39 | 1.68–1.74 → 1.27–1.34 | 7.50–7.81 → 6.90–7.18 | 10.71–10.74 → 9.22–9.54 |
+| 2B Q8 | 1.26–1.33 → 1.11–1.14 | 1.27–1.42 → 1.07–1.16 | 4.66–6.08 → 2.23–2.86 | 8.38–8.54 → 3.13–3.16 |
+| 2B Q4 | 1.64–1.76 → 1.15–1.20 | 1.68–1.74 → 1.12–1.17 | 7.50–7.81 → 6.90–7.18 | 10.71–10.74 → 9.22–9.54 |
 | 2B IQ2 | 4.01–4.12 → 2.35–2.48 | 4.46–4.63 → 2.49–2.60 | 6.86–6.97 | 9.30–9.33 |
 | 2B Q2 | 2.23–2.52 → 1.91–2.24 | 2.75–2.81 → 2.47–2.51 | 6.06–6.16 | 7.89–8.11 |
 | 2B IQ1 | 3.23–3.56 → 2.43–2.73 | 3.79–3.81 → 2.84–2.87 | 6.67–7.20 | 8.77–8.80 |
@@ -147,14 +152,14 @@ Qwen4 HIP is hybrid, with lazy CPU-mapped embeddings on llama.cpp.
 
 | Model · file | CPU 1K | CPU 2K | HIP 1K | HIP 2K |
 | --- | ---: | ---: | ---: | ---: |
-| 27B Q8 | **ZG 2.27–2.45** | **ZG 2.17–2.26** | 6.24–6.27 → 5.96 | 8.10–8.13 → 7.68–7.70 |
-| 27B Q4 | 3.26 → 1.004 | 4.25 → 1.05 | 5.69–5.87 → 4.94–5.12 | 6.84–7.50 → 5.64–6.21 |
-| 27B IQ2 | 4.89–4.90 | 5.49–5.54 | 6.23–6.25 | 6.94–6.95 |
-| 27B IQ1 | 4.65–4.74 | 5.08–5.18 | 6.44–6.47 → 6.63–6.66 | 7.01–7.04 → 6.90–6.92 |
-| 35B-A3B Q8 | 2.18 → 1.90–1.91 | 1.46 → 1.32 | 87.31–91.18 → 18.79–19.68 | 148.77–156.67 → 20.24–20.92 |
-| 35B-A3B Q4 | 2.58 → 1.21–1.27 | 3.23 → 1.51–1.60 | 25.76 → 16.91 | 30.95 → 18.07 |
+| 27B Q8 | **ZG 2.27–2.45** | **ZG 2.17–2.26** | 6.24–6.27 → 2.60 | 8.10–8.13 → 2.94 |
+| 27B Q4 | 3.26 → 1.004 | 4.25 → 1.05 | 5.69–5.87 → 2.40–2.49 | 6.84–7.50 → 2.28–2.51 |
+| 27B IQ2 | 4.89–4.90 → 1.55 | 5.49–5.54 → 1.57 | 6.23–6.25 → 2.90–2.91 | 6.94–6.95 → 2.37 |
+| 27B IQ1 | 4.65–4.74 → 1.49 | 5.08–5.18 → 1.52 | 6.44–6.47 → 3.01 | 7.01–7.04 → 2.33–2.34 |
+| 35B-A3B Q8 | 2.18 → 1.90–1.91 | 1.46 → 1.32 | 87.31–91.18 → 8.97 | 148.77–156.67 → 9.24 |
+| 35B-A3B Q4 | **ZG 1.39** | **ZG 1.40** | 25.76 → 9.39 | 30.95 → 10.09 |
 | 35B-A3B IQ2 | 9.50–10.53 → 6.31–6.95 | 10.16–10.44 → 6.96–7.36 | 97.37–99.00 | 164.58–167.39 |
-| 35B-A3B IQ1 | 11.48–11.77 → 7.91–8.46 | 10.86–11.90 → 7.69–8.00 | 83.89–96.13 | 159.65–164.35 |
+| 35B-A3B IQ1 | 11.48–11.77 → 3.76–3.94 | 10.86–11.90 → 3.47–3.53 | 83.89–96.13 → 8.75–10.02 | 159.65–164.35 → 9.63–9.90 |
 
 **Longer C1** · [27B Q4/Q8 CPU](#qwen38-27b-windowed-cpu-extended-histories) ·
 [27B IQ1](#qwen38-27b-iq1-extended-histories) ·
@@ -165,13 +170,13 @@ pairs trailed. Exclude the interrupted Q8 CPU control.
 
 | Model · file · backend · output | 8K | 16K |
 | --- | ---: | ---: |
-| 27B Q4 CPU +32 | 1.59 | 1.63 |
-| 27B IQ1 CPU +32 | 5.45 | 5.19 |
-| 27B Q8 HIP +32 | 11.65 | 13.16 |
+| 27B Q4 CPU +32 | 1.59 → 1.25 | 1.63 |
+| 27B IQ1 CPU +32 | 5.45 → 1.62 | 5.19 → 1.84 |
+| 27B Q8 HIP +32 | 11.65 → 4.13 | 13.16 → 4.91 |
 | 27B Q4 HIP +32 | 8.19 | 9.24 |
 | 27B IQ2 HIP +32 | 8.00 | 9.10 |
 | 27B IQ1 HIP +32 | 9.66 → 8.26–8.38 | 23.49 → 9.16–9.22 |
-| 35B-A3B IQ1 CPU +64 | 8.56–9.10 | 8.40–8.78 |
+| 35B-A3B IQ1 CPU +64 | 8.56–9.10 → ~3.3 | 8.40–8.78 |
 
 **1K concurrency**, P95 elapsed factors, not saturation. [0.8B Q4](#same-file-gguf-serving-on-x2)
 uses the earlier 2,048-position sweep; [Qwen4 IQ1](#iq1-cpu-concurrency-and-longer-histories)
@@ -822,6 +827,11 @@ Still slower than the prior llama.cpp 1K/2K measurements. These are not
 new upstream pairs or a claim for other ISAs. Timings predate the scalar
 GDN signed-zero correction; X2 used the unchanged wide recurrence.
 
+**CPU matrix panels** · X2, 2B Q4, 6 GiB host, C1. Same 1,033 /
+2,063 +64 and ZG replies. One rerun: first text **1.19 / 2.58 s**,
+elapsed **2.30 / 3.79 s**. Still behind the earlier 1.91–1.99 /
+3.24–3.39 s on llama.cpp. No request disk reads, no hits, exit 0.
+
 ### Follow-up same-file serving
 
 `c56a7e84` vs the same llama.cpp servers and settings, first of eight,
@@ -1161,6 +1171,81 @@ end to end 28.84 / 50.16 s. Q8 first text 35.48 / 68.87 s, end to end
 than both earlier ZG orders, still behind llama.cpp. Same sampled device
 footprint within 1 MiB. Both servers joined and X2 returned to idle.
 
+**Q8 channel panels** · X2, same C1 bodies, 10 GiB host, auto VRAM.
+Two → four channels, uniform scale loads and one status check per dot:
+first text 25.22 / 48.95 → 17.79 / 33.88 s, elapsed 31.88 / 55.58 →
+24.43 / 40.52 s. Same replies as both earlier llama.cpp orders, still
+slower before and after first text. At [8,193+32](#qwen38-27b-hip-extended-histories)
+elapsed 220.00 → 158.75 s (first text 150.68 s) vs earlier 26.09 s;
+same ZG text, **different** upstream text. One rerun per length, no hits,
+clean exits and VRAM/KFD back to idle. No new 16K result.
+
+Eight channels on complete panels: 27B elapsed **23.66 / 38.91 /
+152.76 s**, first text 16.99 / 32.29 / 144.68 s. Same C1 bodies and
+replies. At 1K / 2K, 2B +64 elapsed 3.66 / 5.21 → 3.63 / 5.15 s
+(first text 2.124 / 3.622 s); Qwen4 Q8 +32 slightly slower, 30.00 /
+43.05 → 30.20 / 43.72 s (first text 18.05 / 31.04 s). One
+run each; keep the shared selector for its larger dense-model gains.
+
+**Shared K panels** · X2 gfx1151, fresh ZG C1 servers, 10.5 GiB host,
+auto VRAM, 4,096 capacity. Same bodies and +32, one run per length.
+ZG / retained llama.cpp controls above. No prefix hits; all `length`,
+same ZG text, only IQ2 agreed with llama.cpp. All six ZG requests lost.
+Servers exited 0, VRAM back at 272,351,232 B and KFD empty.
+
+| File | Elapsed s · 1,033 | Elapsed s · 2,063 | First text s · 2,063 | Excess s before / after first text vs fastest 2K |
+| --- | ---: | ---: | ---: | ---: |
+| Q4 | 26.35 / 5.63–5.83 | 44.35 / 8.08–8.90 | 40.10 / 5.48–6.32 | 34.62 / 1.65 |
+| IQ1 | 23.47 / 4.21–4.22 | 37.85 / 7.22 | 34.88 / 5.86 | 29.02 / 1.61 |
+| IQ2 | 23.50 / 4.34–4.35 | 37.78 / 7.25–7.26 | 34.78 / 5.81 | 28.97 / 1.56 |
+
+ZG 1K first text: 22.08 / 20.47 / 20.49 s in file order. Post-first
+1K → 2K: 138 → 137, 97 → 96, 97 → 97 ms/token.
+
+**Q4 prefill diagnosis, not a timing control.** Separate rocprofv3 trace:
+first text 50.13 s vs 40.10 uninstrumented. IQ4_XS 11.11 s, Q5_K 8.95 s
+and Q4_K 4.66 s together account for 24.72 of 35.05 kernel seconds.
+RMS kernels add 3.54 s. Do not count the 15.06 s outside kernels and
+copies as recoverable dispatch time. Request finished; profiler shutdown
+stalled, stopped with user approval. VRAM returned to baseline, KFD empty.
+The fastest llama.cpp log reports 5.475 s for 2,063 prompt tokens,
+2,048 batch, 512 microbatch, 66/66 layers offloaded. Its 1.1.1 RDNA 3.5
+MMQ source supports shared-memory tiles up to 128 token columns for all
+three formats. Actual peer tiles were not traced.
+
+**128-row turns, matrix tiles and fused RMS** · same X2 C1 protocol,
+4,096 capacity, one fresh ZG server per file. ZG vs fastest retained
+llama.cpp elapsed, seconds. No hits, 32 tokens, `length`. All replies
+matched prior ZG. Q8 and IQ2 also matched llama.cpp. Each server exited 0;
+VRAM back to 272,351,232 B, KFD empty.
+
+| File | Elapsed · 1,033 | Elapsed · 2,063 | First text · 1K / 2K | Post-first ms/token · 1K / 2K | 2K excess s before / after first text |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q8 | 20.53 / 7.08 | 34.78 / 9.83 | 14.45 / 28.73 | 196 / 195 | 23.09 / 1.85 |
+| Q4 | 15.49 / 5.63 | 23.96 / 8.08 | 11.78 / 20.31 | 120 / 118 | 14.83 / 1.05 |
+| IQ1 | 14.59 / 4.21 | 20.85 / 7.22 | 12.04 / 18.47 | 82 / 77 | 12.61 / 1.02 |
+| IQ2 | 14.14 / 4.34 | 21.04 / 7.25 | 11.74 / 18.63 | 78 / 78 | 12.82 / 0.97 |
+
+**64-token matrix tiles and four-key score waves.** Same public requests,
+one fresh ZG run per file. Q8 1,033 / 2,063 +32 first text 12.94 / 24.76 s,
+elapsed 18.25 / 30.06 s vs 7.08 / 9.83 s upstream. Post-first 171 ms/token
+vs 135 ms. The 2K gap is now 19.13 s before and 1.10 s after first text.
+2B Q8, 3,072 context and original full warmups, +64: first text 1.63 /
+2.43 s, elapsed 2.82 / 3.66 s vs 0.99 / 1.16 s. ZG text unchanged;
+only 2B at 2K differed from llama.cpp in these Q8 runs. No prefix hits,
+all reached `length`. Clean shutdown and idle VRAM/KFD.
+
+Q4 1,033 / 2,063 +32 first text 10.37 / 16.69 s, elapsed 14.02 / 20.29 s
+vs 5.63 / 8.08 s. Post-first 118 / 116 ms. The 2K gap is 11.21 s before
+and 1.00 s after first text. Prior ZG text, not llama.cpp text. No hits,
+`length`, clean exit and idle return.
+
+IQ1 / IQ2 elapsed 12.69 / 12.62 s at 1K; 16.86 / 17.18 s at 2K vs
+7.22 / 7.25 s upstream. 2K first text 14.50 / 14.78 s, post-first
+76 / 78 ms. 0.8B Q4, +64: 2.65 / 2.47 s vs 0.43 / 0.52 s at 1K / 2K;
+1K slower than the last ZG run. All six reached `length` without hits,
+prior ZG text, only IQ2 matching llama.cpp. Clean exits and idle return.
+
 ### Qwen3.8 27B CPU
 
 Same IQ files and prompts as ROCm, llama.cpp CPU `-ngl 0 --load-mode mmap`.
@@ -1179,6 +1264,52 @@ with zero cached IDs. All exits 0; no VRAM change or KFD clients.
 IQ1 7,339 / 7,371. IQ2 initially refused a 149 MiB cold reservation
 with 98 MiB left after protected commitments. The 3,072-slot pair used
 fresh headroom and the same actual requests, not a disabled guard.
+
+**IQ1 CPU readers** · X2, 10.75 GiB host, same 1,033 / 2,063 /
+[8,193](#qwen38-27b-iq1-extended-histories) +32 bodies. Following reader
+alignment, folding the odd IQ1 scales into unsigned codes reduced elapsed
+40.14 / 73.65 / 287.00 → 36.60 / 66.75 / 264.45 s. First text 29.52 /
+59.23 / 252.85 s. Gathering four IQ1 entries together and expanding
+XXS sign parity in parallel reduced elapsed further to **32.47 / 59.48 /
+234.08 s**, first text 26.04 / 52.53 / 223.54 s. Sharing weight decode
+across two 16-reader bands then gave **30.94 / 56.55 / 221.12 s**,
+first text 24.50 / 49.59 / 210.17 s. One rerun per length per version,
+same ZG replies, ≤0.3 MB request disk reads. Still behind llama.cpp
+before and after first text. Different upstream replies. At 16,389 +32,
+the two-band build (10 GiB host) took **492.82 / 512.83 s** first / total
+vs 1,177.55 s total originally and 227.04 s on llama.cpp. Same ZG text,
+0.4 MB storage reads. The 32- and 16-input grid readers still accounted
+for 52% and 20% of a 97 Hz user CPU sample during prefill.
+
+**Matrix panels and vectorized controls** · Same 1,033 / 2,063 / 16,389
++32, unchanged budgets and replies. First text **18.36 / 37.60 / 398.73 s**,
+elapsed **24.73 / 44.36 / 418.32 s**. No hits or request disk reads.
+At 16K this saved 94.51 s, almost entirely before first text; still 191 s
+behind llama.cpp. In the new 97 Hz sample, 49% of user CPU went to the
+four-output panel, 6% to its one-row tail and 14% to other paired grids.
+One observation per length. No new 8K or upstream measurement.
+
+**Shared output stripes and cached panels** · Against retained llama.cpp,
+27B IQ1 elapsed 22.85 / 40.96 / 162.30 vs 15.67 / 27.16 / 101.65 s at
+1,033 / 2,063 / 8,193 +32. First text 16.52 / 34.03 / 151.82 s; 54.40 s
+of the 8K gap before first text. IQ2 elapsed 23.12 / 41.64 vs 15.49 /
+26.94 s at the two shorter lengths. Unchanged ZG replies, no hits, `length`,
+clean shutdown. 10.5 GiB host, 10 GiB at 8K. No GPU allocations.
+
+Ragged band reuse, shared corrections and short IQ1 chains took 23.12 /
+41.47 / 163.44 s on IQ1 and 23.99 / 42.20 s on IQ2. Sweeping 16 output
+rows per activation block lost all five again: IQ1 23.95 / 42.58 / 167.55 s,
+IQ2 24.55 / 44.29 s. Same ZG text. At 8K, 59.38 / 6.52 s excess before /
+after first text, 1.62 MB request storage reads. Keep the generic window,
+not the 16-row selector.
+
+**Four outputs across K** · Dispatch per stripe, contiguous stores. IQ1
+23.39 / 41.21 / 164.45 s; first text 17.08 / 34.55 / 153.56 s. At 8K,
+56.14 / 6.66 s excess before / after first text with 0.45 MB read.
+IQ2 23.94 / 42.42 s; first text 17.61 / 35.52 s. Recovered some of the
+16-row loss, not faster than the first cached panels. All five matched
+prior ZG text, only IQ2 at 1K matched llama.cpp. No hits, `length`,
+clean exits, no device allocation.
 
 **Windowed UD-Q4_K_M** · one pair, llama.cpp first, same snapshot and
 workloads, mmap without repacking on llama.cpp. Previous ZG build above,
@@ -1248,6 +1379,11 @@ Q4, 10.5 GiB host: ZG first, identical text at both lengths. Peak RSS
 | 8,193 | 561 / 251 | 807 / 506 | 7,920 / 8,245 | 8,161 / 10,428 | 560 | 259 / 189 |
 | 16,389 | 1,191 / 574 | 1,443 / 886 | 8,160 / 10,053 | 8,372 / 14,088 | 752 | 505 / 265 |
 
+Later [shared CPU readers](../plans/model-execution/TODO.md#qwen-execution-matrix),
+Q4 at 8,193 +32: first text 366.95 s, elapsed **633.44 s** vs earlier
+llama.cpp 250.57 / 506.15 s. Same text; post-first rose from 245.51 to
+266.49 s, storage reads from 259 to 329 GB. No new 16K run.
+
 Q8, 11.25 GiB host, ZG alone: first text 866 / 1,794 s at 8K / 16K,
 elapsed 1,358 / 2,285 s. Logical reads 1,101 / 1,469 GB, storage
 900 / 1,265 GB. Peak RSS 8,380 MiB. llama.cpp completed 8K in 2,308 s
@@ -1296,6 +1432,30 @@ Lost throughout. Identical cross-engine text only at 16K on Q4 and Q8.
 Peak RSS MiB (Q4, Q8, IQ2): 2,064 / 1,634, 1,930 / 2,182, 9,099 / 1,274.
 Sampled VRAM deltas MiB: 24,585 / 16,580, 39,290 / 27,674, 15,625 / 8,431.
 No ZG storage reads at 16K. Workers joined, exits 0, idle VRAM/KFD restored.
+
+**27B Q8 matrix prefill** · X2 C1, 1,033 / 2,063 / 8,193 +32. The
+64-input tile took 18.25 / 30.06 / 111.60 s. Wider channel and query
+reuse regressed to 21.79 / 32.02 / 117.74 s without a decode win. At 8K,
+first text rose from 104.85 to 111.01 s despite 94% device activity
+(1 Hz sysfs, not kernel attribution). Retain the 64-channel primitive,
+select 32 channels with eight queries. With wave packing this took
+21.42 / 30.36 / 110.48 s. With padded LDS stores and only the selected
+FP32 attention entry compiled, against the fastest retained llama.cpp:
+
+| Inputs +32 | Elapsed s · ZG / fastest llama.cpp | First text s | Excess s before / after first text |
+| --- | ---: | ---: | ---: |
+| 1,033 | 18.41 / 7.08 | 13.10 / 2.88 | 10.21 / 1.12 |
+| 2,063 | 28.85 / 9.83 | 23.53 / 5.63 | 17.90 / 1.12 |
+| 8,193 | 107.70 / 26.09 | 100.92 / 21.80 | 79.12 / 2.48 |
+| 16,389 | 246.40 / 50.16 | 236.45 / 45.80 | 190.65 / 5.59 |
+
+Same ZG text, identical to llama.cpp except at 8K. No hits, `length`,
+clean exits and idle VRAM/KFD. C1 with 5+1 warmup, not isolated device
+timings. Fresh ZG servers at 8K and 16K, the latter after CPU-only
+reselection. The retained peer ran 16K after 8K. Doubling history added
+135.53 s to ZG first text vs 24.00 s upstream. The 16K gap before first
+text is 32.41 s more than twice the 8K gap; not all of it is a
+context-scaling loss. Post-first 321 vs 141 ms/token at 16K.
 
 ### Qwen4 35B-A3B raw inputs
 
@@ -1388,6 +1548,39 @@ beat the single upstream observation. Workers joined, exits 0, no GPU use.
 IQ1 1,025 +32 matched independent Haswell F32-KV logits at **every**
 decision and its decoded text matched the CPU streams, not default
 llama-server. This distinguishes arithmetic profiles, not answer quality.
+
+**Sparse authenticated reads** · X2, 11,008 MiB host, C1, same raw
+inputs, no hits, `length` and clean shutdown. One fresh server per arm.
+
+- Q4, 1,025 / 2,055 +32. Current ZG → fresh llama.cpp → earlier ZG
+  reader with 512 KiB chunks. The two ZG runs returned identical text;
+  llama.cpp differed. With 256 KiB chunks, first text 19.57 / 42.52 s
+  vs llama.cpp 55.15 / 86.37 s, elapsed **48.21 / 64.96 vs 63.75 /
+  94.47 s**. Post-first slower: 28.64 / 22.45 vs 8.61 / 8.10 s.
+  Earlier ZG elapsed 54.98 / 75.05 s. Storage reads GB: 43 / 62 current,
+  22 / 39 upstream, 52 / 79 earlier. Not a storage-independent win.
+  With CPU matrix panels, first text 19.45 / 43.29 s, elapsed **45.83 /
+  67.33 s**, storage 40 / 60 GB. Mixed vs the previous ZG result, still
+  faster overall than the upstream pair. Same ZG replies; decode slower
+  than upstream.
+- IQ1, 512 → 128 KiB. At 1,025 / 2,055 +32 and 8,189 +64 elapsed
+  24.05 / 41.45 / 220.28 → 22.77 / 36.27 / 202.77 s. Logical reads
+  26 / 42 / 164 → 12 / 19 / 73 GB, storage 13 / 22 / 94 → 8 / 9 / 25 GB.
+  Same ZG replies; slower than earlier llama.cpp with different text.
+  Both geometries matched all 248,320 Haswell logits at every step from
+  1,025 through 1,056. No new 16K timings.
+- IQ1 with parallel selected attention, same inputs and ZG replies:
+  elapsed 22.38 / 36.53 / **145.42 s**. First text 15.15 / 29.65 s
+  at 1K / 2K. At 8,189 +64, first text
+  188.45 → 132.16 s; logical reads 73 GB both, storage 25 GB both.
+  No clear 1K/2K change. Still behind earlier llama.cpp at 8K (43–45 s).
+  Haswell replay exact at 2,055–2,058 including masked PV and feedback.
+  With two-band grid readers, 8,189 +64 again took 144.24 s (130.35 s
+  first text, storage 30 GB), same reply and exact sparse replay.
+- Shared CPU panels, IQ1: 1,025 / 2,055 +32 elapsed 22.04 / 43.20 vs
+  5.68 / 10.34 s. First text 15.57 / 35.45 s. Logical reads 12 / 20 GB,
+  storage 6 / 12 GB. Same ZG replies, no hits and clean shutdown. No
+  improvement established on these routed workloads.
 
 #### IQ1 CPU concurrency and longer histories
 
@@ -1542,6 +1735,53 @@ placement, zero cache hits and idle return. 1K / 2K first text 26.08 /
 637 / 678 ms. At 2K, 6.44 s less elapsed than the single-dispatch
 version, still 20.24–20.92× the earlier llama.cpp runs. The remaining
 gap includes 46.3 s before first text. No isolated decode gain claimed.
+
+**Q8 attribution** · same 2,055+32 on `8933f209`. Device trace, seconds;
+columns for kernels, copies and uncovered time partition client wall time.
+Uncovered means no recorded device activity, not necessarily CPU compute.
+
+| Phase | Wall | Kernels | Of which half rows | Copies | Uncovered |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| To first text | 49.19 | 27.09 | 16.35 | 1.54 | 20.57 |
+| Remaining 31 tokens | 20.27 | 9.51 | 8.26 | 0.11 | 10.65 |
+
+The 30 linear-attention layers' 12,288-row BF16 projection alone took
+11.67 s across 480 full prompt launches. Both responses finished before
+the profiler intercepted shutdown; no clean exit or exact idle return
+credited to this trace. A separate host probe (48.04 / 67.70 s, clean
+exit and idle return) counted 17,073 upload barriers and as many readbacks
+through first text, then 24,495 of each. 38.88 GB uploaded through first
+text despite zero streamed matrices. Waits **include** device work; do not
+add them to trace times. Both probes reproduced the uninstrumented text.
+
+**Shared half rows** · tile both operands for wide dense BF16/F16 × FP32
+without changing column order or rounding. One uninstrumented Q8 rerun
+at 1K / 2K: 19.91 / 34.95 s first text, 37.99 / 54.83 s elapsed. Same
+outputs, uncached, clean exit and idle return. The 2K gain came before
+first text (−13.43 s); the remaining 31 tokens took 19.88 vs 19.66 s.
+
+**64-token matrix batch** · one fresh ZG server per file. Same public
+raw 1,025 / 2,055 +32 vs fastest retained llama.cpp. No prefix hits;
+`length`, prior ZG text, neither file agreed with llama.cpp. Clean exits,
+VRAM 272,351,232 B and KFD empty after each.
+
+| File | Elapsed s · 1K | Elapsed s · 2K | First text s · 1K / 2K | Post-first ms/token · 1K / 2K | 2K excess s before / after first text |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IQ1 | 17.08 / 1.70 | 25.11 / 2.54 | 13.13 / 21.07 | 127 / 130 | 19.15 / 3.42 |
+| Q8 | 28.44 / 2.26 | 39.67 / 3.25 | 16.25 / 27.33 | 393 / 398 | 25.24 / 11.18 |
+
+**Single-flight window uploads and resident half bands** · Same public
+workloads. Q8 initially took 20.11 / 30.67 s. After restoring the 32-channel
+selector, against the fastest retained llama.cpp:
+
+| File | Elapsed s · 1K | Elapsed s · 2K | First text s · 1K / 2K | Post-first ms/token · 1K / 2K | 2K excess s before / after first text |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4 | 16.59 / 1.77 | 25.82 / 2.56 | 12.56 / 21.63 | 130 / 135 | 19.82 / 3.44 |
+| Q8 | 20.24 / 2.26 | 30.04 / 3.25 | 14.98 / 24.67 | 170 / 173 | 22.57 / 4.21 |
+
+Q4 post-first fell from 473 to 135 ms/token at 2K. Same ZG replies; only
+Q4 matched llama.cpp. No hits, `length`, clean exits and idle VRAM/KFD.
+No isolated attribution.
 
 ## Resident GGUF on X2
 

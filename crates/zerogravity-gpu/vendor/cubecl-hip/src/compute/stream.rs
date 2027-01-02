@@ -121,7 +121,10 @@ impl EventStreamBackend for HipStreamBackend {
             memory_management_gpu,
             memory_management_cpu,
             capturing: StreamCapture::new(&self.captures),
-            info_cache: MetadataInfoCache::new(MetadataCachePolicy::default()),
+            // Cached infos share a sliced page with turn scratch. Splitting or
+            // merging it rewrites every live descriptor. Keep the hot working
+            // set, not thousands of one-off offsets. Capture still pins all.
+            info_cache: MetadataInfoCache::new(MetadataCachePolicy::new(256, 2048)),
             drop_queue: PendingDropQueue::new(FlushingPolicy {
                 max_bytes_count: match self.is_integrated {
                     // Integrated GPUs (APUs) share memory and IOMMU with the CPU.

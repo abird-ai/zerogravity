@@ -2,7 +2,9 @@
 //! A directory miss is not permission to stream. Only a cold fit decision is.
 use super::*;
 use crate::{
-    host_descriptor::StaticLayout, resident_leases::ResidentLease, resident_program::checked_sum,
+    host_descriptor::StaticLayout,
+    resident_leases::{ResidentLease, gguf_upload::matrix_transfer_bytes},
+    resident_program::checked_sum,
 };
 use cubecl::server::Handle;
 use futures_lite::future::block_on;
@@ -23,10 +25,12 @@ pub(super) struct Weights {
     entries: BTreeMap<String, (WindowWeight, Option<Pages>)>,
     pub resident: usize,
     pub streamed: usize,
+    pub streamed_experts: bool,
     _metadata: Option<[WindowWorkspace; 2]>,
 }
 
 pub(super) struct Pages {
+    pub(super) half: HalfLayout,
     rows: usize,
     page_rows: usize,
     storage: Vec<Page>,
@@ -65,6 +69,12 @@ impl Pages {
         if rows.is_empty() || rows.end > span.end {
             return Err(Error::State("projection crosses resident page".into()));
         }
+        if self.half == HalfLayout::Bands
+            && (!rows.start.is_multiple_of(HalfLayout::CHANNELS)
+                || !rows.end.is_multiple_of(HalfLayout::CHANNELS))
+        {
+            return Err(Error::State("partial resident half band".into()));
+        }
         let mut view = |lease: &ResidentLease| {
             accesses.push((lease.clone(), DeviceAccess::Read));
             let stride = lease.bytes() / span.len();
@@ -96,6 +106,7 @@ enum Binding {
 // Physical bytes per row. A zero minimum stride on a packed dot needs a
 // single dummy per page, not per row. Raw tables keep in-block scales.
 struct Layout {
+    half: HalfLayout,
     binding: Binding,
     packed: usize,
     scales: usize,
@@ -136,6 +147,7 @@ impl Layout {
         let stride = usize::try_from(info.kind.byte_len(columns as u64)?)
             .map_err(|_| Error::Limit("resident weight stride".into()))?;
         let mut layout = Self {
+            half: HalfLayout::Rows,
             binding,
             packed: stride,
             scales: 0,
@@ -163,6 +175,26 @@ impl Layout {
         // Bound byte and element offsets independently. Keep expert planes
         // together for a single gate/up/down flight, even for split files.
         let max = (limit / stride.max(layout.scales)).min(u32::MAX as usize / columns);
+        // Lookup bytes and streamed operands always keep source order. Align
+        // bands to the smallest source, transfer, page and expert boundaries.
+        if matches!(role, WindowWeight::Projection | WindowWeight::Experts)
+            && matches!(
+                info.kind,
+                StoredTensorEncoding::Scalar(ScalarDType::Bf16 | ScalarDType::F16)
+            )
+            && rows.is_multiple_of(HalfLayout::CHANNELS)
+            && columns.is_multiple_of(32)
+            && (role != WindowWeight::Experts || unit.is_multiple_of(HalfLayout::CHANNELS))
+            && max >= HalfLayout::CHANNELS
+            && source
+                .projection_tile_bytes()
+                .min(matrix_transfer_bytes(source))
+                / stride
+                >= HalfLayout::CHANNELS
+        {
+            layout.half = HalfLayout::Bands;
+            align = HalfLayout::CHANNELS;
+        }
         // A plane larger than one page is tiled by the standalone projector.
         if unit <= max {
             align = align.max(unit);
@@ -251,6 +283,7 @@ impl Weights {
             let held = checked_sum([protected, weights.resident])?;
             if !fits(held, need, capacity)? {
                 weights.streamed = checked_sum([weights.streamed, info.byte_len as usize])?;
+                weights.streamed_experts |= weights.entries[&info.name].0 == WindowWeight::Experts;
                 continue;
             }
             let pages = projector.upload_weight(&layout, cancelled)?;
@@ -407,7 +440,14 @@ impl HipWindowProjector {
                         .map(|f| &f[1]),
                 ];
                 if let Err(error) = init
-                    .upload_matrix_rows(source, matrix, first..end, planes, Some(cancelled))
+                    .upload_matrix_rows(
+                        source,
+                        matrix,
+                        first..end,
+                        planes,
+                        layout.half,
+                        Some(cancelled),
+                    )
                     .await
                 {
                     if !init.gguf_transfer_pending() {
@@ -421,6 +461,7 @@ impl HipWindowProjector {
             storage.push(page);
         }
         Ok(Pages {
+            half: layout.half,
             rows: layout.rows,
             page_rows: layout.page_rows,
             storage,

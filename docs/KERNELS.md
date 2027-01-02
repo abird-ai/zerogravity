@@ -7,8 +7,10 @@
 **[CPU GGUF prefill][cpu-batch].** Projection tiles hold up to 32 prompt
 tokens. [Direct projections][cpu-workers] can run independent tiles
 on the same CPU pool as their output stripes. Each tile packs its
-inputs once for compatible sibling matrices. If the inputs together
-exceed one 2 MiB F32 plane, tiles run one at a time.
+inputs once for compatible sibling matrices. Above one 2 MiB input
+plane, tiles run one at a time unless two admitted VNNI bands fit their
+pack and stripe together in that plane. Inputs are borrowed, and each
+output band must still fit separately.
 On AVX2/FMA/F16C, [16 tokens share each Q4_K/Q5_K weight
 block][cpu-k16] in direct dense projections. Two eight-token groups
 reuse the same codes and scales. Each group uses its own [activation
@@ -38,9 +40,28 @@ MXFP4 and externally scaled NVFP4. Dense IQ4_NL uses one accumulation
 chain from two logical inputs, even on a one-input tail. Vector and
 routed IQ4_NL alternate two chains before adding any odd block.
 Direct and windowed projections share [activation packs and dot
-selection](../crates/zerogravity-cpu/src/source/batch.rs). Windows
-admit only the original pack: the [four-token path][cpu-mm] handles
-narrower groups, windowed Q6_K and windowed small blocks.
+selection](../crates/zerogravity-cpu/src/source/batch.rs). Admitted prompt
+windows can stripe their packs too. On AVX-512 VNNI with BW, a
+[shared matrix tile](../crates/zerogravity-cpu/src/source/quantization/avx2/matrix.rs)
+handles 16 or 32 inputs for tiled IQ1_S/M, IQ2_XXS/XS/S, IQ3_XXS/S,
+IQ4_XS and Q2–6_K. Each lane holds one input. Select the decoder once
+per stripe and keep four outputs across the reduction. Store a contiguous
+run per input. Ragged groups feed the same weight stripe to complete
+bands and the narrower tail. Paired sums
+support 16- and 32-code scales without narrowing the dot. IQ1 folds
+shifts and odd scales into unsigned codes and corrects once per block.
+Windows and siblings reuse the same transpose for unchanged input ranges,
+reader widths and sum layout. Serial multi-tile visitors retain only the
+current stripe. Both XXS formats expand 32 sign masks together. Tails use
+[paired readers](../crates/zerogravity-cpu/src/source/quantization/avx2/paired_low.rs)
+where available. Activation scales and reductions stay input-local.
+Narrow tails retain the [four-token path][cpu-mm] and row dots.
+Qwen4 CPU GGUF can project independent experts together within one
+activation tile. It retires them in dispatch order and sums in router
+rank order. CPU gathers split at authentication boundaries; tight host
+budgets retain serial reads. Sparse CPU GGUF reads prefer 128 or 256 KiB
+chunks when shard manifests and the charged index fit. HIP keeps larger
+chunks for contiguous transfers.
 [Float projections][cpu-float] share aligned F32/F16/BF16 weight loads
 across four dense or two vector-reduction inputs without changing GGML
 rounding. Final tails use row dots.
@@ -84,8 +105,11 @@ Selection depends on geometry, scratch and arithmetic, not weight encoding.
 Qwen3.5 and Qwen4 both validate immutable KV rows on append. Qwen4’s
 indexer selects rows; the model keeps absolute mask lanes for GGML.
 The same CPU QK and value kernels read those rows without rescanning
-history. Traces, external proposals and BF16 rounding boundaries
-remain explicit.
+history. Selected scores use the dense exponential kernel; only the
+sum restores zeros in the original eight-lane groups. Workers split
+whole softmax heads and share value loads across four sibling heads,
+retaining 8 or 32 absolute token lanes per output. Traces, external
+proposals and BF16 rounding boundaries remain explicit.
 
 **[CPU GGUF decode][cpu-single-reader].** A single reader with at
 least 512 retained keys and head width ≥64 can use the same KV-head
@@ -209,12 +233,35 @@ reads [verified output rows](../crates/zerogravity-cpu/src/source/window_project
 from the original shards. Each dot still spans the full input width.
 Owned and windowed weights use the same AVX2 reduction and BF16 casts.
 
-**[ROCm GGUF prefill][matrix].** All 24 unscaled GGML projections
-support [packed tiles][gpuq] of up to 32 consecutive
-positions on gfx1151. Up to four tokens share each weight fragment.
-An odd tail and decode use a single vector. Attention reads private KV
-directly; each Gated DeltaNet layer updates and reads its state in one
-launch per position.
+**[ROCm GGUF prefill][matrix].** On gfx1151 the resident schedule admits
+up to 128 positions for one active slot. Competing slots retain 32-token
+turns. Attention appends the private KV suffix once and recycles up to 32
+rows of score scratch at the live padded pitch. Convolution and Gated
+DeltaNet consume positions in order within the same private flight.
+
+- [Matrix tiles](../crates/zerogravity-gpu/src/hip/packed_matrix.hip):
+  Q2–6_K, IQ4_XS and IQ1–3 share decoded weights and Q8_K codes over
+  32 or 64 inputs and 32 outputs. Integer WMMA computes eight independent
+  source lanes. Split wide scaled codes into signed low and high bytes,
+  then recombine **before** FP32 conversion. IQ1_M uses the second product
+  for its signed offset. Q8_0 and IQ4_NL stage four independently scaled
+  blocks at a time, sharing byte dots across up to 32 output channels
+  and 64 inputs. Interleave channel runs for shared-memory reads and
+  pad the stride between blocks to separate simultaneous writes.
+- [Narrow tiles][gpuq] retain wave sharing and handle tails, indexed
+  planes and decode. Both widths use the same [wave-local pack][pack]:
+  exchange code bytes and reduce signed 16- and 32-code sums in registers
+  for the 80-word Q8_K record.
+- [RMS](../crates/zerogravity-gpu/src/hip/ordered_f32.hip) accepts a
+  parallel sum only if an error interval proves the same rounded FP32
+  mean as source-order FP64 accumulation. Ambiguous rows replay serially.
+
+**[ROCm windows](../crates/zerogravity-gpu/src/resident_program/window_projection/physical.rs).**
+Stage transient uploads as writes in the consuming flight. Keep resident
+weights and committed banks on their original leases. Only the terminal
+readback establishes completion. Aligned resident F16/BF16 projections
+interleave eight columns from 32 channels on upload; lookup and streamed
+rows stay in source order. Both layouts retain ordered FP32 dots.
 
 **—** No path · **○** Implemented · **◔** Selected · **◑** Verified ·
 **◕** Measured gain · **●** Repeated gains across shapes or workloads
@@ -256,7 +303,9 @@ and remaining ports. Read the tables below for measured scope.
   reuses the previous projection’s activation codes and parameters on
   ROCm, CUDA and Vulkan. It requires the same input, [codec and width](../crates/zerogravity-core/src/numerics.rs)
   and storage layout. A packed HIP dot cannot consume a word-per-code
-  buffer. Weight scales, bias corrections and row checks stay per matrix.
+  buffer. HIP windowed gate/up and normalized mixer siblings also share
+  a compatible pack and block certificate in one ordered flight. Weight
+  scales, bias corrections and row checks stay per matrix.
 - **Share projection kernels across rows.** The [word-per-code launch](../crates/zerogravity-gpu/src/quantization/gemv.rs)
   uses one matrix for independent inputs, with separate codes, factors
   and outputs per input. Single rows compile without batch indexing.
@@ -396,7 +445,7 @@ is a file mix, not a dot type.
 |---|:---:|:---:|:---:|:---:|
 | Activation scales, codes, sums, composite factors | ◑ | ◑ | ◑ | ◑ |
 | [Fused block preparation][pack] · 1/2/4/8 inputs | ◑ | ◑ | — | — |
-| [GGUF · packed activation bytes and Q8_K subgroup sums, up to 16 inputs][matrix] | ◑ | — | — | — |
+| [GGUF · packed activation bytes and Q8_K subgroup sums][matrix] | ◑ | — | — | — |
 | [GGUF · adjacent projections reuse word-per-code inputs](../crates/zerogravity-gpu/src/resident_program/projection.rs) · host plan checked, device validation pending | ◔ | ◔ | ◔ | — |
 | Packed integer dots + sibling activation reuse | [◕][rows] | — | — | [◑](../crates/zerogravity-cpu/src/source/batch.rs) |
 | [Split GGUF][cpu-input] · reuse input packs across tiles and siblings | — | — | — | ◑† |

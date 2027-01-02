@@ -12,6 +12,7 @@ mod swiglu;
 mod tile;
 mod weights;
 use super::{arg, grid, threads};
+use crate::hip::half_rows::HalfLayout;
 use crate::resident_leases::{ResidentPhysical, ResidentService, ResidentSource};
 use cubecl::{CubeElement, bytes::Bytes};
 use std::{
@@ -26,7 +27,7 @@ use zerogravity_artifacts::{
     artifact::TensorInfo,
     source_weights::{
         VerifiedMatrix, VerifiedProjection, VerifiedTensorSource, WindowMatrix as Weight,
-        WindowMix, WindowModel, WindowProjector, WindowStateImport, WindowSwiGlu,
+        WindowMix, WindowModel, WindowProjector, WindowRankedSum, WindowStateImport, WindowSwiGlu,
     },
 };
 use zerogravity_core::{
@@ -110,6 +111,15 @@ impl<'a> Matrix<'a> {
             tile = tile.min(wide);
             if tile < wide && p.fits_resident_tile(matrix, wide)? {
                 tile = wide;
+            }
+            if pages.half == HalfLayout::Bands {
+                tile -= tile % HalfLayout::CHANNELS;
+                if tile == 0
+                    || !first.is_multiple_of(HalfLayout::CHANNELS)
+                    || !rows.is_multiple_of(HalfLayout::CHANNELS)
+                {
+                    return Err(Error::State("resident half tile alignment".into()));
+                }
             }
             // A full tile promises SwiGLU one contiguous view, even for an expert.
             if tile == rows {
@@ -534,7 +544,25 @@ impl WindowProjector for HipWindowProjector {
         jobs: &[WindowSwiGlu<'_>],
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<Vec<f32>>>> {
-        self.swiglu_chains(jobs, cancelled)
+        self.swiglu_chains(jobs, None, cancelled)
+    }
+    fn ranked_rows(&self, ranks: usize) -> usize {
+        // Streamed embeddings do not participate in the expert flight.
+        if !self.weights.streamed_experts {
+            MAX_INPUT_ROWS.checked_div(ranks).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+    fn try_swiglu_ranked(
+        &self,
+        jobs: &[WindowSwiGlu<'_>],
+        sum: WindowRankedSum<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<f32>>> {
+        Ok(self
+            .swiglu_chains(jobs, Some(sum), cancelled)?
+            .map(|mut rows| rows.remove(0)))
     }
     fn try_swiglu_gguf(
         &self,
@@ -551,7 +579,7 @@ impl WindowProjector for HipWindowProjector {
             input,
         };
         Ok(self
-            .swiglu_chains(&[job], cancelled)?
+            .swiglu_chains(&[job], None, cancelled)?
             .map(|mut v| v.remove(0)))
     }
     fn try_swiglu_original(
@@ -569,7 +597,7 @@ impl WindowProjector for HipWindowProjector {
             input,
         };
         Ok(self
-            .swiglu_chains(&[job], cancelled)?
+            .swiglu_chains(&[job], None, cancelled)?
             .map(|mut v| v.remove(0)))
     }
     fn project_gguf(

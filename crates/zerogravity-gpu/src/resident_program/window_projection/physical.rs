@@ -33,7 +33,75 @@ pub(super) fn initial_plane(
     Ok(lease)
 }
 
+/// Turn-local buffers have no readable contents before submission. Stage
+/// payloads on the host; the first command for each is a whole-lease Write
+/// on the same stream as its consumers and terminal readback.
+pub(super) struct Turn<'a> {
+    owner: &'a HipWindowProjector,
+    root: u64,
+    host: &'a Arc<WindowWorkspace>,
+    uploads: Vec<(ResidentLease, Bytes)>,
+}
+
+impl<'a> Turn<'a> {
+    pub(super) fn allocate_empty(&self, bytes: usize, role: BufferRole) -> Result<ResidentLease> {
+        self.owner.service.allocate_uninitialized(bytes, role)
+    }
+
+    fn stage(
+        &mut self,
+        bytes: usize,
+        role: BufferRole,
+        data: impl FnOnce() -> Vec<u8>,
+    ) -> Result<ResidentLease> {
+        let lease = self.allocate_empty(bytes, role)?;
+        self.uploads
+            .push((lease.clone(), Bytes::from_bytes_vec(data())));
+        Ok(lease)
+    }
+
+    pub(super) fn upload_bytes(&mut self, bytes: &[u8], role: BufferRole) -> Result<ResidentLease> {
+        self.stage(bytes.len(), role, || bytes.to_vec())
+    }
+
+    pub(super) fn upload_zeroed(
+        &mut self,
+        bytes: usize,
+        role: BufferRole,
+    ) -> Result<ResidentLease> {
+        self.stage(bytes, role, || vec![0; bytes])
+    }
+
+    pub(super) fn arm(
+        self,
+        accesses: &[(ResidentLease, DeviceAccess)],
+    ) -> Result<ResidentSubmission<'a>> {
+        let flight = self.owner.arm(self.root, accesses, self.host)?;
+        flight.require_accesses(
+            self.uploads
+                .iter()
+                .map(|(lease, _)| (lease, DeviceAccess::Write)),
+        )?;
+        let service = &self.owner.service;
+        for (lease, data) in self.uploads {
+            service.client().write(&lease.handle(), data);
+            service.record_value_upload(lease.bytes());
+        }
+        flight.check_enqueued()?;
+        Ok(flight)
+    }
+}
+
 impl HipWindowProjector {
+    pub(super) fn turn<'a>(&'a self, root: u64, host: &'a Arc<WindowWorkspace>) -> Turn<'a> {
+        Turn {
+            owner: self,
+            root,
+            host,
+            uploads: Vec::new(),
+        }
+    }
+
     pub(super) fn require_fresh(
         &self,
         base: zerogravity_core::session_root::RootBinding,

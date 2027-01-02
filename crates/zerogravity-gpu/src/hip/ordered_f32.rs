@@ -19,6 +19,7 @@ use cubecl_server::kernel::{
 use zerogravity_core::{Error, Result};
 
 pub(crate) const MAX_HEAD_WIDTH: usize = 4096;
+pub(crate) const MAX_RMS_WIDTH: usize = 16384;
 pub(crate) const MAX_TOP_K_WIDTH: usize = 4096;
 pub(crate) const MAX_POOL_GROUPS: usize = 8192;
 pub(crate) const MAX_POOL_ROWS: usize = crate::quantization::activation_fused::MAX_PACKED_ROWS;
@@ -210,6 +211,7 @@ pub(crate) enum Operation<'a> {
     },
     /// Weighted `[token, rank, channel]` sum, then one gated shared row.
     RankedSum {
+        order: &'a [usize],
         width: usize,
         ranks: usize,
         rows: &'a Handle,
@@ -416,6 +418,7 @@ impl Operation<'_> {
             _ => 1,
         };
         let mut info = [n as u64, 0, 0, 0];
+        let mut row_map = &[][..];
         let masked = matches!(self, Self::MaskedSoftmax { .. });
         let (entry, bindings): (_, &[_]) = match self {
             Self::Rms {
@@ -425,7 +428,7 @@ impl Operation<'_> {
                 gamma,
                 output,
             } => {
-                if !(1..=MAX_HEAD_WIDTH).contains(&width)
+                if !(1..=MAX_RMS_WIDTH).contains(&width)
                     || !n.is_multiple_of(width)
                     || !eps.is_finite()
                     || eps <= 0.
@@ -716,6 +719,7 @@ impl Operation<'_> {
                 )
             }
             Self::RankedSum {
+                order,
                 width,
                 ranks,
                 rows,
@@ -730,8 +734,15 @@ impl Operation<'_> {
                     return Err(Error::State("FP32 ranked sum geometry".into()));
                 }
                 let rows_bytes = ranked_bytes(bytes, ranks)?;
+                if !order.is_empty() {
+                    let count = n / width * ranks;
+                    if order.len() != count || order.iter().any(|&i| i >= count) {
+                        return Err(Error::State("FP32 ranked row index".into()));
+                    }
+                    row_map = order;
+                }
                 checked = Some((output, None, 0));
-                info = [n as u64, width as u64, ranks as u64, 0];
+                info = [n as u64, width as u64, ranks as u64, order.len() as u64];
                 (
                     "zg_f32_ranked_sum",
                     &[
@@ -1078,7 +1089,7 @@ impl Operation<'_> {
                 return Err(Error::Unsupported("HIP FP32 launch limits".into()));
             }
             let page = limits.memory.max_page_size;
-            if std::mem::size_of_val(&info) as u64 > page
+            if ((info.len() + row_map.len()) * size_of::<u64>()) as u64 > page
                 || bindings.iter().any(|&(_, b, _, _)| b as u64 > page)
             {
                 return Err(Error::Limit("HIP FP32 binding extent".into()));
@@ -1107,9 +1118,12 @@ impl Operation<'_> {
         for &(h, _, _, io) in bindings {
             args = args.with_buffer_io(h.clone().binding(), io);
         }
+        let mut metadata = Vec::with_capacity(info.len() + row_map.len());
+        metadata.extend(info);
+        metadata.extend(row_map.iter().map(|&i| i as u64));
         let args = args
             .with_buffer_io(status.clone().binding(), ReadWrite)
-            .with_info(MetadataBindingInfo::custom(info.to_vec()));
+            .with_info(MetadataBindingInfo::custom(metadata));
         Ok(move || {
             client.launch(
                 Box::new(Kernel(entry)),

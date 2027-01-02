@@ -925,14 +925,17 @@ impl LoadedQwenModel {
     #[cfg(feature = "cpu")]
     fn prompt_tiles(&self, arithmetic: GgufArithmetic) -> (usize, usize) {
         let (width, row_words) = self.prompt_geometry();
-        let projection = zerogravity_cpu::source::projection_batch_rows(width).max(1);
-        let span = if arithmetic == GgufArithmetic::Ggml {
-            let words = QwenDenseCpu::SCRATCH_BYTES * 3 / 4 / size_of::<f32>();
-            (words / row_words).clamp(1, 128)
-        } else {
-            projection
-        };
-        (span, projection)
+        use zerogravity_cpu::source::{projection_batch_rows, projection_reader_rows};
+        let projection = projection_batch_rows(width).max(1);
+        if arithmetic != GgufArithmetic::Ggml {
+            return (projection, projection);
+        }
+        let words = QwenDenseCpu::SCRATCH_BYTES * 3 / 4 / size_of::<f32>();
+        let span = (words / row_words).clamp(1, 128);
+        (
+            projection_reader_rows(span),
+            projection_reader_rows(projection),
+        )
     }
 
     /// One live CPU root. The host must also admit the append draft and scratch.

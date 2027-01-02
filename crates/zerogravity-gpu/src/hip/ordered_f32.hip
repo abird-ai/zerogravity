@@ -59,13 +59,6 @@ __device__ __forceinline__ float block_max(float high, float* partial) {
     return high;
 }
 
-// The low lane of each complete eight owns its 4/2/1 FP32 tree.
-__device__ __forceinline__ float ordered_sum8(float sum) {
-    #pragma unroll
-    for (int s = 4; s; s >>= 1) sum = ordered_add(sum, __shfl_down(sum, s, 8));
-    return sum;
-}
-
 // Same two roundings as attention_softmax::reciprocal. For m > 2^52,
 // the first 52 quotient bits are zero: start at rem=2^52 and generate
 // the remaining 53. The row exponent affects only the final encoding.
@@ -122,7 +115,7 @@ void zg_f32_softmax(const float* scores, float* probabilities, unsigned* status,
                 e = vector_exp(ordered_add(x, -high));
             values[i] = e;
         }
-        const float sum = ordered_sum8(e);
+        const float sum = ordered_sum_lanes8(e);
         if ((tid & 7) == 0) partial[i / 8] = sum;
     }
     __syncthreads();
@@ -426,7 +419,7 @@ void zg_f32_softmax_top_k(const float* logits, const double* tables, float* outp
     for (unsigned i = tid; i < full; i += 128) {
         const float e = vector_exp(ordered_add(p[i], -high));
         p[i] = e;
-        const float sum = ordered_sum8(e);
+        const float sum = ordered_sum_lanes8(e);
         if ((tid & 7) == 0) partial[i / 8] = sum;
     }
     for (unsigned i = full + tid; i < width; i += 128)
@@ -503,7 +496,10 @@ void zg_f32_ranked_sum(const float* rows, const float* weights, const float* sha
     float sum = 0.0f;
     for (unsigned r = 0; r < ranks; ++r) {
         const unsigned row = first + r;
-        sum = ordered_add(sum, ordered_mul(rows[row * width + channel], weights[row]));
+        // Optional validated inverse permutation: keep rank order even when
+        // the producer writes expert-major rows directly into this plane.
+        const unsigned src = info[3] ? unsigned(info[4 + row]) : row;
+        sum = ordered_add(sum, ordered_mul(rows[src * width + channel], weights[row]));
     }
     const float g = gate[token];
     const float y = ordered_add(sum, ordered_mul(shared[i], sigmoid(g, tables)));
@@ -707,22 +703,42 @@ __device__ __forceinline__ double row_dot(const float* left, const float* right,
 extern "C" __global__ __launch_bounds__(128)
 void zg_f32_rms(const float* input, const float* gamma, float* output,
                 unsigned* status, const unsigned long long* info) {
+    #pragma clang fp reassociate(off)
     const unsigned width = info[0], streams = info[2], tid = threadIdx.x;
     input += blockIdx.x * width;
     output += blockIdx.x * width;
     // Zero streams retains shared gamma and the original overflow policy.
     if (streams) gamma += (blockIdx.x % streams) * width;
-    __shared__ float squares[row_tile];
-    const double total = row_dot(input, input, width, squares);
+    __shared__ double partial[4];
+    __shared__ float factor;
+    double total = 0.0;
+    for (unsigned i = tid; i < width; i += 128)
+        total += double(ordered_mul(input[i], input[i]));
+    #pragma unroll
+    for (int mask = 16; mask; mask >>= 1) total += __shfl_xor(total, mask, 32);
+    if (!(tid & 31)) partial[tid/32] = total;
+    __syncthreads();
     if (!tid) {
-        const float mean = float(total / double(width));
-        const float inv = inverse(ordered_add(mean, __uint_as_float(unsigned(info[1]))));
-        if (streams && inv == 0.0f) atomicOr(status, ZG_NONFINITE_VALUE);
-        squares[0] = inv;
+        total = (partial[0] + partial[1]) + (partial[2] + partial[3]);
+        const double center = total / double(width);
+        // Nonnegative FP32 squares are exact in binary64. At <= 2^14
+        // terms, both summation orders and division together cost less
+        // than 2^-36 relative error (unit roundoff 2^-53). Accept only
+        // when the entire interval rounds to the same source FP32 mean.
+        float mean = float(center * (1.0 - 0x1p-36));
+        if (width > 16384 || mean != float(center * (1.0 + 0x1p-36))) {
+            double serial = 0.0;
+            #pragma unroll 8
+            for (unsigned i = 0; i < width; ++i)
+                serial += double(ordered_mul(input[i], input[i]));
+            mean = float(serial / double(width));
+        }
+        factor = inverse(ordered_add(mean, __uint_as_float(unsigned(info[1]))));
+        if (streams && factor == 0.0f) atomicOr(status, ZG_NONFINITE_VALUE);
     }
     __syncthreads();
     for (unsigned i = tid; i < width; i += 128) {
-        const float y = ordered_mul(ordered_mul(input[i], squares[0]), gamma[i]);
+        const float y = ordered_mul(ordered_mul(input[i], factor), gamma[i]);
         output[i] = y;
         if (!finite_word(y)) atomicOr(status, ZG_NONFINITE_VALUE);
     }

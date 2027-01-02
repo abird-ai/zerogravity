@@ -20,7 +20,7 @@ use zerogravity_core::Result;
 #[cfg(test)]
 use zerogravity_core::encoding::QuantScheme;
 use zerogravity_core::encoding::StoredTensorEncoding;
-use zerogravity_core::numerics::{ActivationEncoding, ProjectionContract};
+use zerogravity_core::numerics::{ActivationEncoding, ActivationRow, ProjectionContract};
 
 /// Parameter words for each source activation block: inverse, unrounded d,
 /// execution scale (half-roundtripped d, or Q8_K d), and source Q8_1 sum scale.
@@ -35,6 +35,7 @@ pub(crate) const COMPOSITE_NONFINITE: u32 = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActivationLayout {
     pub(crate) kind: StoredTensorEncoding,
+    pub activation: ActivationRow,
     pub columns: usize,
     pub rows: usize,
     pub block_width: usize,
@@ -104,6 +105,7 @@ impl ActivationLayout {
             .ok_or_else(|| Error::Limit("device activation workspace byte overflow".into()))?;
         Ok(Self {
             kind,
+            activation: row,
             columns,
             rows,
             block_width,

@@ -1464,6 +1464,16 @@ impl ResidentModel {
             preflight.prior_state_bytes,
         ))
     }
+    /// Largest admitted contiguous prompt tile. Smaller turns reuse the same allocation.
+    pub fn prompt_tile_rows(&self) -> Option<usize> {
+        #[cfg(any(feature = "hip-source", feature = "qualification"))]
+        {
+            self.prompt.map(|widths| widths.maximum)
+        }
+        #[cfg(not(any(feature = "hip-source", feature = "qualification")))]
+        None
+    }
+
     pub async fn session(self: &Arc<Self>) -> Result<ResidentSession> {
         self.session_with(|_| Ok(())).await
     }

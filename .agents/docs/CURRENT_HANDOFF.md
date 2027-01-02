@@ -1,6 +1,6 @@
 # ZeroGravity — current handoff
 
-Updated: 1 January 2027 (Singapore). **Stage 3a/3b — compare the
+Updated: 2 January 2027 (Singapore). **Stage 3a/3b — compare the
 [40 Qwen combinations](../plans/model-execution/TODO.md#qwen-execution-matrix)
 against matched upstreams.** The selected implementations passed scoped
 checks; no blanket performance acceptance. Stages 1 and 2 are accepted in scope.
@@ -1465,19 +1465,35 @@ Work on `pvl-a1` main only. Follow [Start here](#1-start-here) and the
 [live execution checklist](../plans/model-execution/TODO.md#execution-foundations).
 
 **Execution priority.** Apply [fast-path composition](../plans/pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition)
-to existing and new consumers. Start with the largest measured excess time,
-fix common execution and connections together, then re-rank. No independent
-performance fork without explicit user opt-out. Keep work on the main agent;
-no new subagents or unattended long benchmark sweeps.
+to existing and new consumers. Follow [implementation-first batching](../../AGENTS.md#production-code-and-qualification-support):
+start with the fastest matched peer, inspect its winning path and target the
+largest absolute loss. Self-comparisons are diagnostic. Implement a substantial
+series before one combined validation run. No one- or two-change benchmarks
+unless specifically requested or assigned a single implementation. Re-rank
+after the batch. No independent performance fork without explicit user opt-out.
+Keep work on the main agent; no new subagents or unattended long sweeps.
+
+**[GGUF HIP](CURRENT_BASELINE.md#qwen38-27b-rocm).** The [shared matrix batch](../plans/model-execution/TODO.md#execution-foundations)
+still trails llama.cpp. [27B Q8](CURRENT_BASELINE.md#qwen38-27b-hip-extended-histories)
+16K +32: 246.40 vs 50.16 s; 190.65 s excess before first text, up from
+79.12 s excess at 8K. Same reply as llama.cpp at 16K, not 8K. At 2K,
+[routed Q8/Q4](CURRENT_BASELINE.md#qwen4-35b-a3b-rocm) lost 26.78 / 23.26 s
+vs 19.02 / 12.20 s on dense Q8/Q4. Prioritize prefill and the
+remaining host handoffs. vLLM is a separate BF16 comparison: inspect its
+selected linear backend, prepared weights and batch scheduling there.
+Do not restart the interrupted profiling sweep.
 
 **X2 testing — 31 Dec user direction.** Use the available host and GPU
 capacity after live headroom and admission. The earlier 4 GiB window
 check and 165 s process deadline are not X2 test limits. Run whole
 requests on the public server with adequate response and client deadlines.
 Keep constrained checks for actual fit and refusal contracts, not as the
-performance baseline. Serialize heavy work; preserve isolation, monitor
-progress, verify retirement and clear owned scratch. Leave other owners
-and managed weights alone.
+performance baseline. Serialize heavy work; preserve isolation and follow
+[active supervision](../../AGENTS.md#execution-cadence) through retirement:
+20 minutes maximum between checks, 10 for X2 or profiling. Inspect remote
+logs and resource use, not just the local wrapper. Avoid unbounded log
+sinks and waits: rocprofv3 repeated SIGINT during shutdown even with
+`--disable-signal-handlers true`. Leave other owners and managed weights alone.
 
 **Stage 3 pickup — 31 Dec.** The [matrix](../plans/model-execution/TODO.md#qwen-execution-matrix)
 counts 40/40 executing, including five [hybrid Qwen4 ROCm sessions](../plans/model-execution/evidence/QWEN4_TEXT_SOURCES_2026-12-14.md#x2-token-addressing-and-gdn-coefficients),
@@ -1557,10 +1573,10 @@ and the verified-window controls. Each new push needs authorization.
    decisions. [Mapped expert and attention batches](CURRENT_BASELINE.md#qwen4-35b-a3b-rocm)
    cut Q4 C1 1K/2K +32 from 96/257 to 46/79 s. Wider resident turns,
    chained mixing, tiled half projections and batched lookup operations
-   reached 30/46 s. Same replies as llama.cpp HIP (1.80/2.56 s).
-   The 2K post-first time did not improve. Q8 1K/2K +32 fell from
-   206/500–510 to 44/68 s across the combined changes; still 20–21×
-   llama.cpp at 2K. CPU/HIP state matched at 135 for Q4 and Q8.
+   reached 17/26 s. Same replies as llama.cpp HIP (1.77/2.56 s).
+   At 2K, post-first fell from 473 to 135 ms/token. Q8 1K/2K +32 fell from
+   206/500–510 to 20/30 s with single-flight uploads and resident half
+   bands; still 9.24× llama.cpp at 2K. CPU/HIP state matched at 135 for Q4 and Q8.
    Re-rank the largest current losses before selecting work. Reduce host
    round trips between projections, transforms and state banks through
    shared prepared execution; preserve rollback on each private root.

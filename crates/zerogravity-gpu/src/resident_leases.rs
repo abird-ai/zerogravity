@@ -31,7 +31,7 @@ mod enqueue;
 pub(crate) mod final_owner_probe;
 mod foreign_provider;
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-mod gguf_upload;
+pub(crate) mod gguf_upload;
 #[cfg(all(feature = "vulkan", target_os = "linux"))]
 pub(crate) mod host_visible;
 #[cfg(any(
@@ -1313,6 +1313,15 @@ impl ResidentSubmission<'_> {
         // drop an executable/source owner of previously enqueued work.
         self.completion_owners.push(owner);
         self.service.ensure_usable()
+    }
+    /// Enqueue-time allocation and binding errors only. Device completion
+    /// still requires the original armed flight's physical boundary.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn check_enqueued(&self) -> Result<()> {
+        self.service
+            .client()
+            .check(self.accesses.iter().map(|(lease, _)| lease.0.handle()))
+            .map_err(|e| Error::State(format!("resident submission bindings: {e}")))
     }
     #[cfg(feature = "hardware-abort-probe")]
     pub fn handles(&self) -> Vec<Handle> {

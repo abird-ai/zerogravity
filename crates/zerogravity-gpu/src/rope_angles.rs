@@ -13,7 +13,7 @@ pub(crate) mod qualification;
 pub(crate) const MAX_HALF: usize = 32;
 
 fn words(half: usize, rows: usize) -> Result<usize> {
-    if !(1..=MAX_HALF).contains(&half) || ![1, 2, 4, 8, 16, 32].contains(&rows) {
+    if !(1..=MAX_HALF).contains(&half) || ![1, 2, 4, 8, 16, 32, 64, 128].contains(&rows) {
         return Err(Error::Unsupported("ordered RoPE half/row geometry".into()));
     }
     Ok(half * rows)
@@ -125,7 +125,7 @@ impl<'a> PreparedAngles<'a> {
         rows: usize,
     ) -> Result<Self> {
         let count = words(half, rows)?;
-        if rows == 32 && !crate::backend::gfx1151_wave32(client) {
+        if rows >= 32 && !crate::backend::gfx1151_wave32(client) {
             return Err(Error::Unsupported(
                 "wide RoPE requires gfx1151 Wave32".into(),
             ));
@@ -196,7 +196,7 @@ impl<'a> PreparedAngles<'a> {
             match self.positions {
                 Positions::First(position) => ordered_range::launch_unchecked(
                     client,
-                    CubeCount::Static(1, 1, 1),
+                    CubeCount::Static(self.rows.div_ceil(32) as u32, 1, 1),
                     CubeDim::new_1d(32),
                     BufferArg::from_raw_parts(self.angles.clone(), self.half * self.rows),
                     position,
@@ -283,11 +283,18 @@ mod tests {
     #[test]
     fn geometry_preserves_the_existing_bounded_rope_domain() {
         for half in 1..=32 {
-            for rows in [1, 2, 4, 8, 16, 32] {
+            for rows in [1, 2, 4, 8, 16, 32, 64, 128] {
                 assert_eq!(words(half, rows).unwrap(), half * rows);
             }
         }
-        for (half, rows) in [(0, 1), (33, 1), (usize::MAX, 8), (32, 0), (32, 3), (32, 64)] {
+        for (half, rows) in [
+            (0, 1),
+            (33, 1),
+            (usize::MAX, 8),
+            (32, 0),
+            (32, 3),
+            (32, 256),
+        ] {
             assert!(words(half, rows).is_err());
         }
     }

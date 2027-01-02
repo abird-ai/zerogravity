@@ -209,22 +209,21 @@ impl KvBank for Bank<'_> {
             bytes: bytes as u64,
         };
         block_on(owner.with_slot(&[request], bytes, Some(cancelled), async {
-            let mut init = owner.initialize(root, &host)?;
-            let k = init.upload_bytes(f32::as_bytes(key), BufferRole::Scratch)?;
-            let v = init.upload_bytes(f32::as_bytes(value), BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-            owner.settle(init, [&k, &v, &status].into_iter()).await?;
+            let mut turn = owner.turn(root, &host);
+            let k = turn.upload_bytes(f32::as_bytes(key), BufferRole::Scratch)?;
+            let v = turn.upload_bytes(f32::as_bytes(value), BufferRole::Scratch)?;
+            let status = turn.upload_zeroed(4, BufferRole::Scratch)?;
             active(cancelled)?;
             let back = [status.readback(0, 4)?];
             let accesses = [
-                (k, DeviceAccess::Read),
-                (v, DeviceAccess::Read),
+                (k, DeviceAccess::Write),
+                (v, DeviceAccess::Write),
                 (self.planes[0].clone(), DeviceAccess::Write),
                 (self.planes[1].clone(), DeviceAccess::Write),
                 (status, DeviceAccess::Write),
             ];
             let [k, v, keys, values, status] = self.handles(&accesses)?;
-            let flight = owner.arm(root, &accesses, &host)?;
+            let flight = turn.arm(&accesses)?;
             for (source, destination) in [(&k, &keys), (&v, &values)] {
                 // SAFETY: one contiguous, checked range past the prefix, distinct
                 // full original leases and a shared, initialized sticky word.
@@ -466,22 +465,20 @@ impl Bank<'_> {
         };
         let values = block_on(owner.with_slot(&[request], bytes, Some(cancelled), async {
             let map = lane_map(attention, row.preserve_lanes, positions);
-            let mut init = owner.initialize(root, &host)?;
-            let query = init.upload_bytes(f32::as_bytes(&row.query[..len]), BufferRole::Scratch)?;
-            let mapping = init.upload_bytes(u32::as_bytes(&map), BufferRole::Scratch)?;
-            let scores = init.allocate_empty(4 * n, BufferRole::Scratch)?;
-            let probs = init.allocate_empty(4 * n, BufferRole::Scratch)?;
-            let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-            let scratch = [&query, &mapping, &scores, &probs, &result, &status];
-            owner.settle(init, scratch.into_iter()).await?;
+            let mut turn = owner.turn(root, &host);
+            let query = turn.upload_bytes(f32::as_bytes(&row.query[..len]), BufferRole::Scratch)?;
+            let mapping = turn.upload_bytes(u32::as_bytes(&map), BufferRole::Scratch)?;
+            let scores = turn.allocate_empty(4 * n, BufferRole::Scratch)?;
+            let probs = turn.allocate_empty(4 * n, BufferRole::Scratch)?;
+            let result = turn.allocate_empty(4 * len, BufferRole::Scratch)?;
+            let status = turn.upload_zeroed(4, BufferRole::Scratch)?;
             active(cancelled)?;
             let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
             let accesses = [
-                (query, DeviceAccess::Read),
+                (query, DeviceAccess::Write),
                 (self.planes[0].clone(), DeviceAccess::Read),
                 (self.planes[1].clone(), DeviceAccess::Read),
-                (mapping, DeviceAccess::Read),
+                (mapping, DeviceAccess::Write),
                 (scores, DeviceAccess::Write),
                 (probs, DeviceAccess::Write),
                 (result.clone(), DeviceAccess::Write),
@@ -490,7 +487,7 @@ impl Bank<'_> {
             let [query, keys, values, mapping, scores, probs, output, status] =
                 self.handles(&accesses)?;
             let client = owner.service.client();
-            let flight = owner.arm(root, &accesses, &host)?;
+            let flight = turn.arm(&accesses)?;
             // SAFETY: one Wave32 flight owns the original full planes, checked
             // prefix map, disjoint padded intermediates and sticky status.
             unsafe {

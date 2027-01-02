@@ -281,7 +281,7 @@ impl Bank<'_, GdnBankGeometry> {
         cancelled: &AtomicBool,
     ) -> Result<()> {
         use BufferRole::Scratch;
-        use DeviceAccess::{Read, Write};
+        use DeviceAccess::Write;
         use GdnBankCoefficients::{Log1p, Prepared};
         active(cancelled)?;
         let shape = self.shape;
@@ -328,7 +328,7 @@ impl Bank<'_, GdnBankGeometry> {
             output,
             cancelled,
             async |host, len| {
-                let mut init = owner.initialize(root, host)?;
+                let mut turn = owner.turn(root, host);
                 let mut accesses = Vec::with_capacity(
                     15 + 4 * usize::from(gate.is_some()) + usize::from(prompt.is_some()),
                 );
@@ -338,7 +338,7 @@ impl Bank<'_, GdnBankGeometry> {
                     handle
                 };
                 let mut upload = |x: &[f32]| -> Result<_> {
-                    Ok(bind(init.upload_bytes(f32::as_bytes(x), Scratch)?, Read))
+                    Ok(bind(turn.upload_bytes(f32::as_bytes(x), Scratch)?, Write))
                 };
                 let q = upload(row.q)?;
                 let k = upload(row.k)?;
@@ -362,29 +362,28 @@ impl Bank<'_, GdnBankGeometry> {
                             upload(region.beta)?,
                             upload(region.dt)?,
                             upload(region.a)?,
-                            bind(init.upload_bytes(f64::as_bytes(&TABLES), Scratch)?, Read),
-                            bind(init.allocate_empty(head_bytes, Scratch)?, Write),
-                            bind(init.allocate_empty(head_bytes, Scratch)?, Write),
+                            bind(turn.upload_bytes(f64::as_bytes(&TABLES), Scratch)?, Write),
+                            bind(turn.allocate_empty(head_bytes, Scratch)?, Write),
+                            bind(turn.allocate_empty(head_bytes, Scratch)?, Write),
                         ];
-                        let packed = bind(init.allocate_empty(3 * head_bytes, Scratch)?, Write);
+                        let packed = bind(turn.allocate_empty(3 * head_bytes, Scratch)?, Write);
                         (packed, Some((region.scale, buffers)))
                     }
                 };
-                let result = init.allocate_empty(4 * len, Scratch)?;
-                let flags = init.upload_zeroed(4, Scratch)?;
+                let result = turn.allocate_empty(4 * len, Scratch)?;
+                let flags = turn.upload_zeroed(4, Scratch)?;
                 let out = bind(result.clone(), Write);
                 let status = bind(flags.clone(), Write);
                 let gated = if let Some((gamma, gate, eps)) = gate {
                     let (_, buffers) = producer
                         .as_ref()
                         .ok_or_else(|| Error::State("missing GDN activation tables".into()))?;
-                    let core = bind(init.allocate_empty(4 * len, Scratch)?, Write);
-                    let norm = bind(init.allocate_empty(4 * len, Scratch)?, Write);
+                    let core = bind(turn.allocate_empty(4 * len, Scratch)?, Write);
+                    let norm = bind(turn.allocate_empty(4 * len, Scratch)?, Write);
                     Some((core, norm, gamma, gate, eps, &buffers[4]))
                 } else {
                     None
                 };
-                owner.settle(init, accesses.iter().map(|(l, _)| l)).await?;
                 let back = [result.readback(0, result.bytes())?, flags.readback(0, 4)?];
                 let prior = planes.prior.handle();
                 let next = planes.next.handle();
@@ -393,7 +392,7 @@ impl Bank<'_, GdnBankGeometry> {
                 owner.check_bank_accesses(&accesses)?;
                 let arm = || {
                     active(cancelled)?;
-                    owner.arm(root, &accesses, host)
+                    turn.arm(&accesses)
                 };
                 // SAFETY: disjoint original leases, checked Wave32 extents and one
                 // initialized sticky word. The same flight orders the packed write
@@ -572,20 +571,17 @@ impl Bank<'_, usize> {
             output,
             cancelled,
             async |host, len| {
-                let mut init = owner.initialize(row.base.root(), host)?;
-                let input = init.upload_bytes(f32::as_bytes(row.input), BufferRole::Scratch)?;
-                let weights = init.upload_bytes(f32::as_bytes(row.weights), BufferRole::Scratch)?;
-                let result = init.allocate_empty(4 * len, BufferRole::Scratch)?;
-                let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-                owner
-                    .settle(init, [&input, &weights, &result, &status].into_iter())
-                    .await?;
+                let mut turn = owner.turn(row.base.root(), host);
+                let input = turn.upload_bytes(f32::as_bytes(row.input), BufferRole::Scratch)?;
+                let weights = turn.upload_bytes(f32::as_bytes(row.weights), BufferRole::Scratch)?;
+                let result = turn.allocate_empty(4 * len, BufferRole::Scratch)?;
+                let status = turn.upload_zeroed(4, BufferRole::Scratch)?;
                 active(cancelled)?;
                 let back = [result.readback(0, result.bytes())?, status.readback(0, 4)?];
                 let mut accesses = Vec::with_capacity(7);
                 accesses.extend([
-                    (input.clone(), DeviceAccess::Read),
-                    (weights.clone(), DeviceAccess::Read),
+                    (input.clone(), DeviceAccess::Write),
+                    (weights.clone(), DeviceAccess::Write),
                     (result.clone(), DeviceAccess::Write),
                     (status.clone(), DeviceAccess::Write),
                 ]);
@@ -621,7 +617,7 @@ impl Bank<'_, usize> {
                 let flight = unsafe {
                     op.enqueue_with(owner.service.client(), len, &status.handle(), || {
                         active(cancelled)?;
-                        owner.arm(row.base.root(), &accesses, host)
+                        turn.arm(&accesses)
                     })?
                 };
                 #[cfg(all(test, feature = "hardware-abort-probe"))]

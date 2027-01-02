@@ -14,7 +14,7 @@ impl HipWindowProjector {
         cancelled: &AtomicBool,
     ) -> Result<Option<(Vec<f32>, Vec<f32>)>> {
         use BufferRole::Scratch;
-        use DeviceAccess::{Read, Write};
+        use DeviceAccess::Write;
         active(cancelled)?;
         self.service.ensure_usable()?;
         let client = self.service.client();
@@ -81,7 +81,7 @@ impl HipWindowProjector {
             x.len(),
             4 * n * rank,
             d.scratch,
-            s.map_or(0, |p| p.scratch),
+            s.map_or(0, |p| p.scratch_after(d)),
             u.scratch,
         ])?;
         if scratch > Self::TURN_BYTES
@@ -95,19 +95,19 @@ impl HipWindowProjector {
             other => other?,
         };
         let result = block_on(self.with_weight_slot(0, scratch, cancelled, async {
-            let mut init = self.initialize(0, &host)?;
-            let input = init.upload_bytes(x, Scratch)?;
-            let gamma = init.upload_bytes(gamma, Scratch)?;
-            let tables = init.upload_bytes(tables, Scratch)?;
-            let status = init.upload_zeroed(4, Scratch)?;
-            let norm = init.allocate_empty(x.len(), Scratch)?;
-            let activated = init.allocate_empty(4 * n * rank, Scratch)?;
-            let mixed = init.allocate_empty(4 * n * width, Scratch)?;
-            let scatter = init.allocate_empty(4 * n * streams, Scratch)?;
+            let mut turn = self.turn(0, &host);
+            let input = turn.upload_bytes(x, Scratch)?;
+            let gamma = turn.upload_bytes(gamma, Scratch)?;
+            let tables = turn.upload_bytes(tables, Scratch)?;
+            let status = turn.upload_zeroed(4, Scratch)?;
+            let norm = turn.allocate_empty(x.len(), Scratch)?;
+            let activated = turn.allocate_empty(4 * n * rank, Scratch)?;
+            let mixed = turn.allocate_empty(4 * n * width, Scratch)?;
+            let scatter = turn.allocate_empty(4 * n * streams, Scratch)?;
             let mut accesses = vec![
-                (input.clone(), Read),
-                (gamma.clone(), Read),
-                (tables.clone(), Read),
+                (input.clone(), Write),
+                (gamma.clone(), Write),
+                (tables.clone(), Write),
                 (status.clone(), Write),
                 (norm.clone(), Write),
                 (activated.clone(), Write),
@@ -116,18 +116,17 @@ impl HipWindowProjector {
             ];
             let down = down
                 .resident(&self.source, d)?
-                .bind(&mut init, &mut accesses, &norm)?;
+                .bind(&mut turn, &mut accesses, &norm)?;
             let side = side
                 .zip(s)
                 .map(|(m, p)| {
                     m.resident(&self.source, p)?
-                        .bind(&mut init, &mut accesses, &norm)
+                        .bind_sibling(&mut turn, &mut accesses, &down)
                 })
                 .transpose()?;
             let up = up
                 .resident(&self.source, u)?
-                .bind(&mut init, &mut accesses, &activated)?;
-            self.settle(init, accesses.iter().map(|(l, _)| l)).await?;
+                .bind(&mut turn, &mut accesses, &activated)?;
             active(cancelled)?;
             self.check_bank_accesses(&accesses)?;
             let back = [
@@ -181,7 +180,7 @@ impl HipWindowProjector {
                 )
             };
             active(cancelled)?;
-            let flight = self.arm(0, &accesses, &host)?;
+            let flight = turn.arm(&accesses)?;
             normalize();
             down_dot()?;
             if let Some(dot) = side_dot {

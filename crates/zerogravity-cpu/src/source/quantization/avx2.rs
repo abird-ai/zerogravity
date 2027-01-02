@@ -1,6 +1,8 @@
 //! Direct GGUF blocks. Same integer groups and floating reduction as the
 //! portable source dots; no weight repack or widened weight cache.
 mod float;
+mod matrix;
+pub(in crate::source) use matrix::{PanelCache, PanelSlot, matrix_panel};
 mod paired_low;
 mod small;
 pub(super) use small::dot_q1_single;
@@ -27,7 +29,15 @@ pub(super) fn available() -> bool {
         && is_x86_feature_detected!("f16c")
 }
 
-pub(super) fn vnni() -> bool {
+// Upper bound per borrowed scalar for the native pack and its striped copy.
+// Direct float readers borrow their inputs without either allocation.
+pub(in crate::source) const PAIR_BYTES: usize = 3;
+const _: () = {
+    assert!(size_of::<Q8KBlock>() * 8 + size_of::<Q6Slab8>() <= PAIR_BYTES * 256 * 8);
+    assert!(size_of::<Q8SmallBlock>() * 8 + size_of::<small::Slab>() <= PAIR_BYTES * 32 * 8);
+};
+
+pub(in crate::source) fn vnni() -> bool {
     available() && is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni")
 }
 
@@ -568,6 +578,22 @@ fn join(lo: __m256i, hi: __m256i) -> __m512i {
 
 type Bands<'a> = [[&'a Q8KBlock; 8]; 2];
 
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn band_scales(bands: Bands<'_>) -> __m512 {
+    let scales = bands.map(|band| band.map(|a| a.d));
+    // SAFETY: two contiguous bands of eight FP32 scales.
+    unsafe { _mm512_loadu_ps(scales.as_flattened().as_ptr()) }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,avx512f")]
+fn band_sums(bands: Bands<'_>) -> [__m512i; 8] {
+    // One signed sum pair per reader, in adjacent 16-code order.
+    let [lo, hi] = bands.map(|band| transpose8(band.map(|a| sums(a))));
+    std::array::from_fn(|g| join(lo[g], hi[g]))
+}
+
 fn paired_k_blocks(packs: &[QuantizedActivation; 16]) -> Option<impl Iterator<Item = Bands<'_>>> {
     let mut columns: [&[Q8KBlock]; 16] = [&[]; 16];
     for (dst, pack) in columns.iter_mut().zip(packs) {
@@ -581,6 +607,24 @@ fn paired_k_blocks(packs: &[QuantizedActivation; 16]) -> Option<impl Iterator<It
     }))
 }
 
+pub(in crate::source) fn grid32_dot(
+    kind: StoredTensorEncoding,
+    packs: &[QuantizedActivation; 32],
+    batch: GgmlBatch,
+) -> Option<impl Fn(&[u8]) -> [f32; 32]> {
+    if batch != GgmlBatch::Tiled || !is_grid(kind) || !vnni() {
+        return None;
+    }
+    let bands = packs.as_chunks::<16>().0.first_chunk::<2>().unwrap();
+    // SAFETY: VNNI, AVX-512F, AVX2, FMA and F16C checked above.
+    let tile = unsafe { paired_low::Grids::prepare(kind, bands)? };
+    Some(move |row: &[u8]| {
+        // SAFETY: same feature set as preparation.
+        let out = unsafe { tile.dot(row) };
+        *out.as_flattened().first_chunk().unwrap()
+    })
+}
+
 pub(in crate::source) fn sixteen_dot(
     kind: StoredTensorEncoding,
     packs: &[QuantizedActivation; 16],
@@ -592,13 +636,8 @@ pub(in crate::source) fn sixteen_dot(
         Q8(Vec<small::Q8Slab16<true>>),
         Q1(Vec<small::Q8Slab16<false>>),
         Q6(Vec<Readers>),
-        Iq1M(Vec<Readers>),
-        Iq1S(Vec<Readers>),
-        Iq2Xxs(Vec<Readers>),
-        Iq2Xs(Vec<Readers>),
-        Iq2S(Vec<Readers>),
-        Iq3Xxs(Vec<Readers>),
-        Iq3S(Vec<Readers>),
+        Iq4Xs(Vec<Readers>),
+        Grid(paired_low::Grids<1>),
         Low(Vec<paired_low::WithSums>),
     }
     let tile = if matches!(kind, Quantized(Q4K | Q5K)) {
@@ -616,13 +655,11 @@ pub(in crate::source) fn sixteen_dot(
                     Tile::Q1(small::prepare_q8(packs)?)
                 }
                 (Quantized(Q6K), GgmlBatch::Tiled) => Tile::Q6(signed()?),
-                (Quantized(Iq1M), GgmlBatch::Tiled) => Tile::Iq1M(signed()?),
-                (Quantized(Iq1S), GgmlBatch::Tiled) => Tile::Iq1S(signed()?),
-                (Quantized(Iq2Xxs), GgmlBatch::Tiled) => Tile::Iq2Xxs(signed()?),
-                (Quantized(Iq2Xs), GgmlBatch::Tiled) => Tile::Iq2Xs(signed()?),
-                (Quantized(Iq2S), GgmlBatch::Tiled) => Tile::Iq2S(signed()?),
-                (Quantized(Iq3Xxs), GgmlBatch::Tiled) => Tile::Iq3Xxs(signed()?),
-                (Quantized(Iq3S), GgmlBatch::Tiled) => Tile::Iq3S(signed()?),
+                (Quantized(Iq4Xs), GgmlBatch::Tiled) => Tile::Iq4Xs(signed()?),
+                (_, GgmlBatch::Tiled) if is_grid(kind) => Tile::Grid(paired_low::Grids::prepare(
+                    kind,
+                    std::array::from_ref(packs),
+                )?),
                 (Quantized(Q2K), GgmlBatch::Tiled) => Tile::Low(paired_low::prepare_low(packs)?),
                 _ => return None,
             }
@@ -636,13 +673,8 @@ pub(in crate::source) fn sixteen_dot(
             Tile::Q8(slabs) => small::dot_q8(row, slabs),
             Tile::Q1(slabs) => small::dot_q1(row, slabs),
             Tile::Q6(slabs) => paired_low::q6_k(row, slabs),
-            Tile::Iq1M(slabs) => paired_low::grid(iq::Iq1M, row, slabs),
-            Tile::Iq1S(slabs) => paired_low::grid(iq::Iq1S, row, slabs),
-            Tile::Iq2Xxs(slabs) => paired_low::grid(iq::Iq2Xxs, row, slabs),
-            Tile::Iq2Xs(slabs) => paired_low::grid(iq::Iq2Xs, row, slabs),
-            Tile::Iq2S(slabs) => paired_low::grid(iq::Iq2S, row, slabs),
-            Tile::Iq3Xxs(slabs) => paired_low::grid(iq::Iq3Xxs, row, slabs),
-            Tile::Iq3S(slabs) => paired_low::grid(iq::Iq3S, row, slabs),
+            Tile::Iq4Xs(slabs) => paired_low::iq4_xs(row, slabs),
+            Tile::Grid(slabs) => slabs.dot(row)[0],
             Tile::Low(slabs) => paired_low::q2_k(row, slabs),
         }
     })

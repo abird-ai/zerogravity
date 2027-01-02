@@ -24,7 +24,6 @@ const SOURCE: &str = concat!(
 
 const F32_SOURCE: &str = concat!(
     include_str!("ordered.hip"),
-    include_str!("ordered_attention.hip"),
     include_str!("f32_wave.hip"),
     include_str!("f32_attention.hip")
 );
@@ -76,10 +75,10 @@ pub(crate) enum OrderedAttention {
     },
     F32Append,
     F32Scores,
-    F32TiledScores,
+    F32TiledScores(usize),
     F32Values,
     F32PromptValues,
-    F32TiledValues,
+    F32TiledValues(usize),
     WindowScores,
     WindowValues,
 }
@@ -89,8 +88,8 @@ impl OrderedAttention {
         match self {
             Self::F32Append => Some("zg_f32_append"),
             Self::F32Scores => Some("zg_f32_scores"),
-            Self::F32TiledScores => Some("zg_f32_tiled_scores"),
-            Self::F32TiledValues => Some("zg_f32_tiled_values"),
+            Self::F32TiledScores(_) => Some("zg_f32_tiled_scores"),
+            Self::F32TiledValues(_) => Some("zg_f32_tiled_values"),
             Self::F32Values => Some("zg_f32_values"),
             Self::F32PromptValues => Some("zg_f32_prompt_values"),
             Self::WindowScores => Some("zg_f32_window_scores"),
@@ -833,7 +832,7 @@ impl WindowAttention {
     }
 }
 
-// Shared binding extents in words. Only the dense ABI ties score pitch to KV capacity.
+// Shared binding extents in words. KV capacity may exceed a private score pitch.
 pub(crate) struct F32Layout {
     rows: usize,
     vector: usize,
@@ -857,7 +856,24 @@ impl F32Layout {
         valid: usize,
         rows: usize,
     ) -> Result<Self> {
-        if g.width != 256 || g.query_heads > 64 || !capacity.is_multiple_of(256) {
+        Self::dense_pitch(g, capacity, valid, rows, capacity)
+    }
+
+    /// Only closed prompt spans may shorten the private score planes. The
+    /// last query still consumes its entire padded source reduction.
+    pub(crate) fn dense_pitch(
+        g: AttentionGeometry,
+        capacity: usize,
+        valid: usize,
+        rows: usize,
+        pitch: usize,
+    ) -> Result<Self> {
+        if g.width != 256
+            || g.query_heads > 64
+            || !capacity.is_multiple_of(256)
+            || pitch > capacity
+            || !pitch.is_multiple_of(256)
+        {
             return Err(Error::State("native FP32 attention geometry".into()));
         }
         let mut layout = Self::checked(WindowAttention {
@@ -866,14 +882,22 @@ impl F32Layout {
             kv_heads: g.kv_heads,
             capacity,
             visible: valid,
-            pitch: capacity,
+            pitch,
             sparse: false,
         })?;
-        // Four waves compute four keys. Past the last such group each
-        // thread clears one future column, still covering both full planes.
-        let active = (valid + rows - 1).div_ceil(4);
-        layout.score_grid[0] = active + (capacity - active * 4).div_ceil(128);
+        layout.score_grid[0] = layout.dense_score_blocks(4);
         Ok(layout)
+    }
+
+    fn query_tile(&self) -> usize {
+        if self.rows.is_multiple_of(8) { 8 } else { 4 }
+    }
+
+    // Four waves compute either four or sixteen keys. Each remaining
+    // thread clears one future column in both observation planes.
+    fn dense_score_blocks(&self, width: usize) -> usize {
+        let active = (self.visible + self.rows - 1).div_ceil(width);
+        active + (self.pitch - active * width).div_ceil(128)
     }
 
     /// # Safety
@@ -961,15 +985,16 @@ impl F32Layout {
     ) -> Result<()> {
         use BufferIOAttr::*;
         // Keep a stripe of 64 keys local across query tiles and GQA
-        // siblings. Each wave still owns a single physical column.
-        let [blocks, heads, rows] = self.score_grid;
-        let stripes = blocks.div_ceil(16);
-        let (kernel, grid) = if rows.is_multiple_of(4)
+        // siblings. Each workgroup reuses sixteen keys across the query tile.
+        let [_, heads, rows] = self.score_grid;
+        let stripes = self.dense_score_blocks(16).div_ceil(4);
+        let tile = self.query_tile();
+        let (kernel, grid) = if rows.is_multiple_of(tile)
             && stripes <= client.properties().hardware.max_cube_count.2 as usize
         {
             (
-                OrderedAttention::F32TiledScores,
-                [16 * (rows / 4), heads, stripes],
+                OrderedAttention::F32TiledScores(tile),
+                [4 * (rows / tile), heads, stripes],
             )
         } else {
             (OrderedAttention::F32Scores, self.score_grid)
@@ -996,10 +1021,11 @@ impl F32Layout {
     ) -> Result<()> {
         use BufferIOAttr::*;
         let [channels, heads, rows] = self.value_grid;
-        let (kernel, grid) = if rows.is_multiple_of(4) {
+        let tile = self.query_tile();
+        let (kernel, grid) = if rows.is_multiple_of(tile) {
             (
-                OrderedAttention::F32TiledValues,
-                [channels * (rows / 4), heads, 1],
+                OrderedAttention::F32TiledValues(tile),
+                [channels * (rows / tile), heads, 1],
             )
         } else if rows == 1 {
             (OrderedAttention::F32Values, self.value_grid)
@@ -1092,10 +1118,10 @@ impl OrderedAttention {
             self,
             Self::F32Append
                 | Self::F32Scores
-                | Self::F32TiledScores
+                | Self::F32TiledScores(_)
                 | Self::F32Values
                 | Self::F32PromptValues
-                | Self::F32TiledValues
+                | Self::F32TiledValues(_)
                 | Self::WindowScores
                 | Self::WindowValues
         )
@@ -1162,10 +1188,17 @@ impl CubeKernel for OrderedAttention {
                 )
                 .into()
             } else if self.uses_f32_source() {
+                let tile = match *self {
+                    Self::F32TiledScores(n) | Self::F32TiledValues(n) => n,
+                    _ => 4,
+                };
+                // HIPRTC emits every exported kernel in a source unit. Only
+                // instantiate the entry selected by this launch and cache ID.
+                let entry = self.entry()?;
                 format!(
                     "#define ZG_VIEW_OUT_OF_BOUNDS {VIEW_OUT_OF_BOUNDS}u\n\
                      #define ZG_NONFINITE_VALUE {NONFINITE_VALUE}u\n\
-                     #define ZG_OUTSIDE_INTERVAL {OUTSIDE_INTERVAL}u\n{F32_SOURCE}"
+                     #define ZG_OUTSIDE_INTERVAL {OUTSIDE_INTERVAL}u\n#define ZG_QUERY_TILE {tile}\n#define ZG_BUILD_{entry}\n{F32_SOURCE}"
                 )
             } else {
                 SOURCE.into()

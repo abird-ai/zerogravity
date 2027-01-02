@@ -156,6 +156,7 @@ impl Fixture {
             hidden_width: source.geometry().hidden_size as usize,
             vocabulary_size: source.geometry().vocab_size,
             backend: GpuBackend::Cuda,
+            prompt_rows: 32,
             cohort_width,
             max_token_bytes,
             readers: Arc::new(AtomicUsize::new(0)),

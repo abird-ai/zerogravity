@@ -267,7 +267,7 @@ impl ResidentModel {
     }
 
     pub fn qualification_prompt_width(&self) -> Option<usize> {
-        self.prompt.map(|widths| widths.maximum)
+        self.prompt_tile_rows()
     }
 
     pub async fn qualification_source_signature(

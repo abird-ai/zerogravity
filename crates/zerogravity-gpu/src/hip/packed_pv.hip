@@ -86,7 +86,7 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
     unsigned shift=0;
     if constexpr(Paged)shift=info[4];
     const unsigned blocks=(tokens+15)/16,lane=threadIdx.x&31;
-    const unsigned stripe=attention_wave();
+    const unsigned stripe=ordered_wave_id();
     const unsigned group=attention_group(blockIdx.x,heads,HT,RT);
     const unsigned dim=blockIdx.y*32*D+lane*D,pair=dim/2;
     const unsigned head=(group%heads)/(heads/kh);

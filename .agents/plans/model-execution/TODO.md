@@ -45,8 +45,9 @@ coverage. Keep exact source variants separate within each quantization.
   [27B CPU Q8](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu) finished
   2.27–2.45× / 2.17–2.26× faster than llama.cpp at 1K/2K +32 C1 with
   identical text in both storage-bound orders. Builds and host budgets
-  differed between orders. Other large GGUF pairs trailed at both lengths,
-  including both orders where repeated.
+  differed between orders. Qwen4 Q4 CPU also beat a fresh control at
+  both lengths (one order, different text, slower decode). Other large
+  GGUF pairs trailed at both lengths.
   Qwen4 matched raw IDs, not templated
   controls. Exclude private Haswell timings and the mismatched raw frame.
   27B BF16 CPU lacks a fitting matched control. Qwen4 original needs
@@ -73,6 +74,60 @@ coverage. Keep exact source variants separate within each quantization.
   small Q4 models passed chunking parity. Indexed BF16 matched 81 frontiers,
   42 domains and full logits, including unequal histories, cancellation,
   retry and release. All 24 HIP packed formats passed physical checks.
+- **GGUF reader scheduling.** Keep logical GGML reductions, admitted row
+  limits and physical reader groups separate. X2: 27B IQ1 fits 30 rows
+  per plane; repeatedly splitting 16+8+4+2 left most prefill samples outside
+  the paired reader. [Shared readers](../../../crates/zerogravity-cpu/src/source/batch.rs)
+  align repeated tiles, without padding the tail or changing the reduction.
+  Use the admitted stripe even when a routed group fits one tile. All
+  248,320 logits exact vs Haswell: 27B IQ1 at 257 and after feedback;
+  Qwen4 IQ1 at every step from 1,025 through 1,056.
+  - X2 C1 +32, no hits, same replies vs earlier ZG runs. 27B IQ1 elapsed
+    at 1,033 / 2,063 / 8,193: 72.94 / 140.66 / 553.85 → 40.50 / 73.27 /
+    287.00 s. 8K first text 542.11 → 275.34 s; no request disk reads.
+    Still 185 s behind llama.cpp, which returned different text. No new 16K.
+  - Qwen4 IQ1 at 1,025 / 2,055: 47–48 / 81–83 → 41.41 / 76.51 s.
+    One observation; host placement and storage traffic also vary. Both
+    servers joined, exited 0 and returned to idle VRAM/KFD.
+- **CPU routed prefill.** X2 Qwen4 UD-IQ1_M. At 2,055+32 the sampled
+  control spent 26% of user CPU in worker stealing/epoch handling. Project
+  independent experts on the same pool within one aggregate activation tile
+  and at most 16 concurrent readers. Retire in dispatch order; rank order
+  and the pending-row bound stay unchanged. Sampled first text 68.20 →
+  52.67 s (11,008 → 11,264 MiB host). Four ~5 s gaps remained: only
+  the caller was reading and authenticating lookup rows. Partition CPU
+  gathers by authentication chunk, with admitted stacks, private decode
+  rows, original verified reads and serial fallback under pressure.
+  - Combined C1 at 11,008 MiB, 1,025 / 2,055 +32: first text 32.88 /
+    65.73 → 15.71 / 32.32 s, elapsed 41.41 / 76.51 → 23.95 / 41.73 s;
+    same replies. One pair, not a storage or decode claim. At 8,189+64
+    first text 207.18 s, elapsed 227.87 s vs [older ZG 383–389 and
+    llama.cpp 43–45](../../docs/CURRENT_BASELINE.md#iq1-cpu-concurrency-and-longer-histories)
+    on the same body. Same ZG reply, different upstream text. The older
+    comparison also predates reader alignment. No hits or new 16K timings.
+  - 4 GiB replay: all 248,320 logits bit-exact against Haswell from
+    1,025 through 1,056. Disconnect during 2,055-token HTTP prefill:
+    no root committed, host delta only queue backing; 1,025+4 retry
+    succeeded, workers joined and server exited 0.
+- **Dense CPU windows.** X2 27B UD-Q4_K_M, C1 2,063+4, 11,008 MiB,
+  same reply and 72.49 GB logical reads. First text / elapsed 128.93 /
+  149.29 → 115.35 / 135.25 → 83.43 / 102.41 s. Storage reads varied
+  (61 / 48 / 66 GB). The 97 Hz user CPU profiles showed:
+  - Four-column IQ4_XS dominated the K fallback. Use the paired signed
+    VNNI reader, widening the scale product to i32. K fallback 478 CPU s
+    → 213 s paired IQ4_XS plus 13 s fallback, preserving block rounding.
+  - Schedule admitted reader tiles together inside each weight window;
+    retain one tile at a time when only a stripe is charged. Same paired
+    arithmetic (~209 s IQ4_XS); Crossbeam epoch handle 140 → 9 CPU s.
+    Affine K and IQ4_XS together now account for 68% of prefill user CPU.
+  - 4 GiB replay: all 248,320 logits bit-exact vs Haswell at 257 and
+    after feedback. Same [8,193+32](../../docs/CURRENT_BASELINE.md#qwen38-27b-windowed-cpu-extended-histories)
+    body and reply, 10.5 GiB host: first text 561.44 → 366.95 s, total
+    806.95 → 633.44 s vs llama.cpp 506.15 s. Post-first **worse**
+    (245.51 → 266.49 s); storage reads 259 → 329 GB despite logical
+    reads 560 → 542 GB. Historical comparison, not isolated attribution.
+  - Shared reader recheck, 27B IQ1 1,033 / 2,063 +32: 40.14 / 73.65 s,
+    no request disk reads, within 1% of 40.50 / 73.27 s.
 - [HIP mapped batches](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm):
   select whole resident planes per activation; retain separate bindings
   across page boundaries. Share a completion barrier and sticky status.
@@ -102,10 +157,210 @@ coverage. Keep exact source variants separate within each quantization.
   historical timings to rank residual gaps. No across-model parity claim.
   All 13 private `scripts/check.sh` phases passed on A1, resuming
   interrupted phases at the host time limit.
-- X2 mixed serving, 0.8B original CPU and Q4 HIP: four active plus one
-  queued, overflow 429, one live disconnect. All four completions matched
-  isolation (1,028+64, 15+32, 19+16, 5+2); only the 17,818 B queue
-  backing remained before shutdown. Workers joined and both exited 0.
+- **Cooperative packed Q8.** [One kernel](../../../crates/zerogravity-gpu/src/hip/packed_rows.hip)
+  shares each packed activation across up to four output channels on
+  full gfx1151 waves. Keep four readers per subgroup, K order and per-dot
+  certificates; odd heights and indexed planes never round up. All 24
+  formats at 32/16/3/2/1 passed including Q8 odd/even and fault cases.
+  2B Q8: 32 vs 17+15, decode and replay, 248,320 logits and 42 domains.
+  27B Q8 tail control: 24 vs 17+7, same checks across 112 domains.
+  - X2 C1 1,033 / 2,063, fresh servers, opposite A/B order by size.
+    2B +64 elapsed 4.48 / 6.85 → 4.03 / 6.06 s; 27B +32 elapsed
+    41.85 / 75.65 → 31.88 / 55.58 s. 27B first text 35.21 / 69.01 →
+    25.22 / 48.95 s; no decode gain. At 8,193 +32, 27B elapsed 303.87
+    → 220.00 s vs earlier llama.cpp 26.09 s. Same ZG replies, no hits,
+    clean exits and idle VRAM/KFD.
+  - Four-channel follow-up: CubeCL attributed 18.13 s of a 26.10 s
+    instrumented 27B first text (1,033+4) to 15,872 two-channel launches.
+    Load uniform scales once per wave. Finite Q8 half scales cannot
+    overflow the dot; nonfinite scales always poison it. Check at output,
+    retaining separate pack faults. All 24 formats passed again, including
+    one/two/four channels, midpoint and nonfinite cases. Repeated 2B and
+    27B splits, decode, stale refusal and replay above; 0.8B unknown
+    completion fenced and unpublished. Resident Qwen4 Q8 matched CPU
+    logits/state at 5/6 and state at 135. VRAM/KFD returned to idle.
+  - [Uninstrumented 27B](../../docs/CURRENT_BASELINE.md#qwen38-27b-rocm)
+    at 1,033 / 2,063 / 8,193 +32: 24.43 / 40.52 / 158.75 s.
+    2B +64: 3.66 / 5.21 s. Qwen4 Q8 +32 at 1,025 / 2,055:
+    30.00 / 43.05 s, mixed vs 29.84 / 43.62. No decode claim.
+  - Four-channel launches still accounted for 10.47 s (15,871 after
+    compilation) in a 1,033 +4 profile, first text 18.37 s. Share each
+    activation across eight channels on complete panels. Repeated all
+    24 formats with partial workgroups, midpoint and fault checks; dense
+    splits, state, decode, stale refusal, replay, uncertain completion
+    and resident Qwen4 as above. Idle VRAM/KFD restored after each run.
+  - Eight-channel C1 at 1,033 / 2,063 / 8,193 +32 elapsed 23.66 /
+    38.91 / 152.76 s, same replies. 2B +64 3.63 / 5.15 s. Qwen4 Q8 +32
+    30.20 / 43.72 s, 0.7–1.6% slower in one observation; the larger
+    dense-model gains favor keeping the shared selector.
+- **Resident rank reduction.** [Grouped SwiGLU](../../../crates/zerogravity-gpu/src/resident_program/window_projection/swiglu.rs)
+  writes disjoint down views of one charged plane. Consume them in original
+  token/rank order before readback, with one sticky word and completion.
+  Only a preflight decline permits the separate path. X2 resident Q8 and
+  Q4: reversed expert order exact vs separate operations, duplicate slots
+  refused before upload. Q8 state exact through 135; streamed Q4 through
+  14 under pressure. Both matched CPU state and every logit at 5/6.
+  Q4 unknown SwiGLU completion fenced both sessions through provider drop.
+  C1 Q8 +32 at 1,025 / 2,055: 32.67 / 46.24 → 30.70 / 44.10 s on
+  the same wide-panel and metadata-cache worktree. Single-wave half rows
+  alone then measured 30.02 / 44.12 s (small post-first gain, neutral 2K
+  total); including paired Q8, 29.84 / 43.62 s. No prefix hits, same
+  replies, clean exits, VRAM/KFD restored. Still hybrid: mixed rows, router
+  choices and the shared branch cross the host; not parity with llama.cpp.
+- **CPU IQ1 folding.** 27B 2,063+4, 97 Hz user CPU: 81% in paired
+  grid readers, including 35% IQ1_S and 14% IQ1_M plus 3% unpacking M.
+  For both, map each odd scaled weight `w` to `(w + 135)/2`. One unsigned
+  VNNI dot now includes the shift and scale; restore `2*dot - 135*sum(x)`
+  in i32 before the original FP32 operations. One extra vector per block
+  inside the existing reader budget. X2 extreme codes, Haswell dots and
+  all 248,320 logits exact at 257 and after feedback on 2B and 27B.
+  [27B elapsed](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu) at
+  1,033 / 2,063 / 8,193 +32: 36.60 / 66.75 / 264.45 s, down 8–9%.
+  Qwen4 IQ1 1,025 / 2,055 +32: 24.05 / 41.45 s, essentially unchanged.
+- **Sparse CPU reads.** Qwen4 IQ1 at 8,189+64 requested 164 GB;
+  repeated 5 s intervals with 4–6 active cores and 5–6 GB disk reads.
+  Prefer 128 or 256 KiB authentication chunks when each shard manifest
+  fits and extent accounting leaves at least a quarter of metadata for
+  other uses. No change to actual admission, verification, original or HIP
+  loading. At 11,008 MiB, 512 → 128 KiB, one pair per length:
+  - Elapsed 24.05 / 41.45 / 220.28 → 22.77 / 36.27 / 202.77 s;
+    requested 26 / 42 / 164 → 12 / 19 / 73 GB. Storage reads also varied.
+    Same replies. 4 GiB Haswell replay exact at every frontier 1,025–1,056
+    with both layouts. Disconnect during 2K prefill left no committed root;
+    1,025+4 retry succeeded, only 17,818 B queue backing remained.
+  - [Qwen4 Q4 CPU](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-cpu)
+    at 1,025 / 2,055 +32: 256 KiB elapsed 48.21 / 64.96 s vs fresh
+    llama.cpp 63.75 / 94.47 s and earlier ZG 54.98 / 75.05 s. Faster
+    first text outweighed slower decode. One pair, different upstream
+    replies; storage reads varied. No Q4 8K claim.
+- **Selected CPU attention.** Qwen4 IQ1, 8,189 +4, 97 Hz user CPU:
+  the caller spent ~32 s in serial PV and ~17 s in masked softmax before
+  counting scalar math helpers. Enter the existing pool once for QK,
+  normalization and PV. Reuse dense exponentiation and four-sibling value
+  strips; restore absolute lanes for both reductions. X2 selected vs
+  masked and serial vs grouped exact. With 4 GiB, all 248,320 logits
+  matched Haswell at 2,055–2,058, beyond the first sparse mask at 2,052.
+  - X2 [C1 IQ1](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-cpu):
+    at 8,189 +64 first text 188.45 → 132.16 s, elapsed 202.77 → 145.42 s.
+    Same reply, 73 GB logical and ~25 GB storage reads both. Mixed at
+    1,025 / 2,055 +32: elapsed 22.38 / 36.53 s. No hits, clean exits.
+- **Grid lookup.** After folding, 27B IQ1 at 2,063+4 still spent 46%
+  of sampled user CPU in IQ1 and 25% in IQ2_XXS. Keep the codec's four
+  IQ1 indices together for AVX2 gather in the VNNI reader. Expand four
+  XXS sign masks with one parity fold. X2 extreme lanes and Haswell dots
+  passed. 2B and 27B: all logits exact at 257 and after feedback.
+  [27B elapsed](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu) at
+  1,033 / 2,063 / 8,193 +32: 32.47 / 59.48 / 234.08 s, down 11–12%.
+  No request disk reads, no hits, unchanged ZG replies and exits 0.
+  - At 2,063 +4, paired grid readers still accounted for ~80% of user
+    CPU. Decode a group once for two independent VNNI bands. Join direct
+    bands only when already admitted together and both fit individually.
+    Both bands exact against portable dots, 2B and 27B matched Haswell
+    at 257 and after feedback. Same 27B prompts +32: 30.94 / 56.55 /
+    221.12 s, first text 24.50 / 49.59 / 210.17 s, unchanged ZG text.
+    Assembled Qwen4 IQ1: 8,189 +64 in 144.24 s (130.35 first text),
+    all Haswell logits exact at 2,055–2,058. Live 2K disconnect during
+    prefill committed nothing, 1,025 +4 retry succeeded. Only queue
+    backing remained; workers joined, server exited 0.
+- **CPU matrix panels.** On X2, 72% of sampled 27B IQ1 user CPU at
+  16,389 +32 remained in the paired grid dots. Transpose each admitted
+  band for one input per lane. Reuse each activation across four output
+  rows, each decoded block across 16 or 32 inputs. Shared direct and
+  windowed IQ1_S/M, IQ2/3_XXS, IQ4_XS, Q4/5_K. Keep integer corrections,
+  FP32 order and the same pack/stripe budget. Four rows alone saved only
+  ~1% at 1K/2K on IQ1; vectorize the entire control stream and pair bands
+  by actual pack size, not a second F32 input copy.
+  - X2 C1: [27B IQ1](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu)
+    1,033 / 2,063 +32 elapsed 30.94 / 56.55 → 24.73 / 44.36 s.
+    2B Q4 +64: 2.54–2.65 / 4.31–4.35 → 2.30 / 3.79 s. Both still
+    trail llama.cpp. [Qwen4 Q4](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-cpu)
+    1,025 / 2,055 +32: 45.83 / 67.33 s, mixed vs 48.21 / 64.96,
+    still faster overall than 63.75 / 94.47 upstream. No decode win.
+  - X2: Haswell packed dots, tails, extreme products. All 248,320 logits
+    exact on 0.8B Q4, 2B and 27B IQ1 at 257 and after feedback, Qwen4
+    IQ1 at every step from 1,025 to 1,056. Real atomic failure and
+    cancellation, 0.8B Q4 HTTP four active plus one pending, 429 and
+    disconnect passed. Four survivors matched isolation, only 17,818 B
+    queue backing retained. Same ZG replies, no hits, clean exits.
+  - 16,389 +32, 10 GiB: 27B IQ1 first text 492.82 → 398.73 s,
+    elapsed 512.83 → 418.32 s vs 227.04 s upstream. Same ZG text.
+    X2 idle 272,351,232 B VRAM, KFD empty.
+  - Before panels: all 13 private-network `scripts/check.sh` phases
+    passed with eight-channel Q8, two-band grid readers and grouped
+    selected attention. Restarted capped phases from their beginnings.
+    X2 servers exited 0; back at 274,448,384 B idle VRAM, KFD empty.
+- **Shared panels.** HIP K/grid waves, shared correction sums and sibling
+  packs; CPU VNNI matrix coverage, output stripes and activation reuse.
+  [27B HIP](../../docs/CURRENT_BASELINE.md#qwen38-27b-rocm) lost all six
+  requests to llama.cpp. Do not restart the stopped profiler or queued sweep.
+  - X2 HIP: 24 formats, 128 packed cases. 0.8B Q4 and 2B IQ1 full 32 vs
+    17+15, 27B Q4 tail 24 vs 17+7: all 248,320 logits and state domains
+    exact, replay and release passed. Qwen4 IQ1 projected vs HIP reference,
+    resident SwiGLU, unknown-completion fencing, 27B upload fault and
+    0.8B width-four cohort checked.
+  - X2 CPU: packed controls and extreme products; all logits matched
+    Haswell for 0.8B Q4, 2B and 27B IQ1 at 257 and after feedback, Qwen4
+    IQ1 at 1,025–1,056. Four active plus one queued, 429, disconnect,
+    survivors matched isolation; only 17,818 B queue backing remained.
+  - [CPU timings](../../docs/CURRENT_BASELINE.md#qwen38-27b-cpu): 27B IQ1
+    8,193 +32 took 162.30 vs 101.65 s, 54.40 / 6.25 s excess before / after
+    first text. All six 1K/2K IQ1/IQ2 and routed IQ1 requests also trailed.
+- **Wide matrix prefill — qualified in scope; performance open.**
+  - llama.cpp `ggml-cuda/mmq.cu`, `mmq.cuh`, `mmq-config-rdna3-5.cuh`:
+    choose matrix vs vector work by shape; stage both operands. The
+    512-token microbatch is not the matrix tile. CPU `tiled.cpp` and
+    `tiled-kernel.cpp`: sweep an output window per K block, keep eight
+    VNNI chains and compute minima outside the byte-dot register set.
+    Source review, not per-kernel attribution.
+  - [Shared HIP lowering](../../../crates/zerogravity-gpu/src/hip/packed_matrix.hip):
+    Q2–6_K, IQ4_XS and IQ1–3 integer WMMA, separate ReferenceV1 lanes
+    with original Q8_K, corrections, FP32 order and status. Four-block
+    Q8_0/IQ4_NL byte dots; in-block decode scales. Wave packing and DPP
+    reductions; narrow, mapped and decode use the same owner. Up to 128
+    admitted prompt rows, 32 with competing slots. Reuse 32 attention
+    scratch rows and the live padded pitch. Ordered KV, GDN and convolution.
+    Parallel RMS only with a rounding proof, serial otherwise.
+  - [27B HIP](../../docs/CURRENT_BASELINE.md#qwen38-27b-rocm): 64-input
+    reuse, 2,063+32 Q4 20.29 vs 8.08 s, IQ1 16.86 vs 7.22, IQ2 17.18 vs
+    7.25. No 1K/2K win including 2B Q8 and 0.8B Q4 +64. Wider channel
+    and query reuse regressed Q8. Keep the 64-channel primitive dormant;
+    select 32 with up to eight queries. No speculative register copies
+    (spills). [Q8](../../docs/CURRENT_BASELINE.md#qwen38-27b-hip-extended-histories)
+    1K/2K/8K recovered to 18.41 / 28.85 / 107.70 vs 7.08 / 9.83 / 26.09 s;
+    16K 660.09 → 246.40 vs 50.16 s. Excess before first text 79.12 s at
+    8K, 190.65 s at 16K. Same ZG text, clean release.
+  - [Window turns](../../../crates/zerogravity-gpu/src/resident_program/window_projection/physical.rs):
+    fresh whole-lease writes and launches on one checked submission. Keep
+    persistent initialization separate. Interleave resident half projections
+    on transfer, not lookups. [Routed 2K](../../docs/CURRENT_BASELINE.md#qwen4-35b-a3b-rocm):
+    Q8 39.67 → 30.04 vs 3.25 s, Q4 46.25 → 25.82 vs 2.56 s. Only Q4
+    matched upstream text. Shared and routed SwiGLU exact, CPU/HIP
+    state and logits exact at 5/6, state exact at 135. IQ1 recurrence and
+    Q4 SwiGLU unknown completion fenced through provider drop.
+  - [CPU matrix](../../../crates/zerogravity-cpu/src/source/quantization/avx2/matrix.rs):
+    reuse full bands of ragged prompts, including streamed stripes. Share
+    VNNI factors and bias corrections. Neither short chains nor 16-output
+    windows improved the five public IQ1/IQ2 samples. Retain the window
+    primitive. Four outputs across K, one dispatch per stripe, contiguous
+    stores: IQ1 8K 164.45 vs 101.65 s, 56.14 s excess before first text.
+    Faster than 16 outputs, not the earlier 162.30 s. HIP: separate LDS
+    writes, share ordered FMA, emit only the selected FP32 attention
+    entry. A1 release CPU: 169 passed, including ragged Haswell windows
+    and extreme products. X2 HIP: 148 packed cases (24 formats), ordered
+    rows, 2B Q8/IQ1 and 0.8B Q4 exact over 128 vs 17+111, 248,320 logits
+    and 42 domains, decode, stale refusal, restore and replay. Qwen4 IQ1
+    GGML/Haswell and HIP/reference exact at both steps. CPU matched every
+    Haswell logit at both dense IQ1/Q4 steps and all 32 routed decisions.
+    Idle VRAM/KFD.
+  - A1: all 13 private-network `scripts/check.sh` phases passed in bounded
+    groups. Rechecked source/GPU after sharing the 32-row turn constant.
+  - Follow the [batching rule](../../../AGENTS.md#production-code-and-qualification-support);
+    compare matched TTFT, decode and elapsed, not just kernel savings.
+- X2 mixed serving, 0.8B: four active plus one queued, overflow 429,
+  one live disconnect. All four survivors matched isolation (1,028+64,
+  15+32, 19+16, 5+2). Q4 HIP and original CPU published cohorts. CPU
+  Q4 rejects GPU limits; independent requests passed with 65+16 in the
+  third slot. Only 17,818 B queue backing remained; all exited 0.
 
 - [Indexed BF16 CPU](../../docs/CURRENT_BASELINE.md#indexed-cpu-readout-and-peer-prefill):
   reuse grouped value loads and publish admitted KV suffixes on readout;

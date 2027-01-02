@@ -24,7 +24,9 @@ use zerogravity_core::{Error, Result};
 const SOURCE: &str = concat!(
     include_str!("ordered.hip"),
     "\n",
-    include_str!("packed_rows.hip")
+    include_str!("packed_rows.hip"),
+    "\n",
+    include_str!("packed_matrix.hip")
 );
 const THREADS: u32 = 128;
 
@@ -41,6 +43,25 @@ impl Dot {
         };
         crate::quantization::ProjectionFormat::new(kind).ok()?;
         super::gfx1151_wave32(client, THREADS).then_some(Self(scheme))
+    }
+
+    fn matrix(self) -> bool {
+        use QuantScheme::*;
+        matches!(
+            self.0,
+            Q2K | Q3K
+                | Q4K
+                | Q5K
+                | Q6K
+                | Iq4Xs
+                | Iq1S
+                | Iq1M
+                | Iq2Xxs
+                | Iq2Xs
+                | Iq2S
+                | Iq3Xxs
+                | Iq3S
+        )
     }
 
     // StaticSource stores Q4_0 codes separately from the original half scale.
@@ -65,10 +86,21 @@ impl Dot {
 struct Kernel {
     dot: Dot,
     columns: usize,
+    channels: usize,
     inputs_first: bool,
     indexed: bool,
     certify: bool,
     table_hash: u64,
+}
+
+impl Kernel {
+    fn threads(self) -> u32 {
+        match (self.columns, self.channels) {
+            (64, 64) => 512,
+            (64, _) => 256,
+            _ => THREADS,
+        }
+    }
 }
 
 pub(crate) struct PackedRows {
@@ -133,16 +165,41 @@ impl PackedRows {
         let parameters = prefix(parameters, extent(blocks, PARAMETER_WORDS)?)?;
         let codes = prefix(codes, extent(inputs, layout.columns)?)?;
         let max_grid = client.properties().hardware.max_cube_count;
-        // Up to eight inputs reuse each decoded fragment per eight-lane dot.
-        // Keep exact divisors (no padding or masked tail). On Q8, four
-        // readers per subgroup beat eight on full cooperative waves.
-        let (columns, lanes) = if dot.0 == QuantScheme::Q8_0
+        // A complete wave shares weights across four eight-lane groups.
+        // Q8 streams four source blocks, K dots distribute one block's
+        // groups. Indexed inputs must never broadcast another expert's row.
+        use QuantScheme::*;
+        let panel: usize = match dot.0 {
+            Q8_0 if layout.blocks.is_multiple_of(4) => 8,
+            Iq2Xxs | Iq2Xs | Iq2S | Iq3Xxs | Iq3S => 4,
+            Q4K | Q5K | Iq1S | Iq1M => 2,
+            _ => 0,
+        };
+        // Four or eight wave32 tiles share the decoded weights. Bound the
+        // two weight planes, input plane, scales and up to eight sum pairs.
+        let height = match dot.0 {
+            Q8_0 if layout.blocks.is_multiple_of(4) && layout.rows.is_multiple_of(32) => 32,
+            Q8_0 | Iq4Nl if layout.blocks.is_multiple_of(4) => 16,
+            _ if dot.matrix() => 32,
+            _ => 0,
+        };
+        let lds = client.properties().hardware.max_shared_memory_size;
+        let matrix = height != 0
+            && inputs.is_multiple_of(32)
+            && layout.rows.is_multiple_of(height)
+            && lds >= 27 * 1024;
+        let (columns, lanes) = if !starts.is_empty() {
+            (1, 8)
+        } else if matrix {
+            let wide =
+                inputs.is_multiple_of(64) && lds >= 36 * 1024 && super::gfx1151_wave32(client, 256);
+            (if wide { 64 } else { 32 }, THREADS as usize)
+        } else if panel != 0
             && inputs.is_multiple_of(16)
-            && layout.blocks.is_multiple_of(4)
             && layout.rows.div_ceil(4) <= max_grid.0 as usize
         {
             (16, 32)
-        } else if dot.0 != QuantScheme::Q8_0 && inputs.is_multiple_of(8) {
+        } else if dot.0 != Q8_0 && inputs.is_multiple_of(8) {
             (8, 8)
         } else if inputs.is_multiple_of(4) {
             (4, 8)
@@ -151,16 +208,15 @@ impl PackedRows {
         } else {
             (1, 8)
         };
-        // Different input rows can select different expert planes. Never
-        // share weights between them, even at a dense-friendly width.
-        let (columns, lanes) = if starts.is_empty() {
-            (columns, lanes)
+        // Use complete channel panels only. No padded or masked weight rows.
+        let channels = if lanes == THREADS as usize {
+            height
+        } else if lanes == 32 {
+            panel.min(1 << layout.rows.trailing_zeros())
         } else {
-            (1, 8)
+            1
         };
-        // Vary prompt inputs along X for weight reuse. Keep the same kernel
-        // for a single prompt tile (e.g. a short tail) if its grid fits.
-        let row_tiles = layout.rows.div_ceil(THREADS as usize / lanes);
+        let row_tiles = layout.rows.div_ceil(THREADS as usize / lanes * channels);
         let input_tiles = inputs / columns;
         let inputs_first =
             inputs > 1 && input_tiles <= max_grid.0 as usize && row_tiles <= max_grid.1 as usize;
@@ -217,6 +273,7 @@ impl PackedRows {
             kernel: Kernel {
                 dot,
                 columns,
+                channels,
                 inputs_first,
                 indexed: !starts.is_empty(),
                 certify: certificate.is_some(),
@@ -264,11 +321,12 @@ impl KernelMetadata for Kernel {
     fn id(&self) -> KernelId {
         let kind = StoredTensorEncoding::Quantized(self.dot.0);
         KernelId::new::<Self>()
-            .cube_dim(Dim3::new_1d(THREADS))
+            .cube_dim(Dim3::new_1d(self.threads()))
             .info((
                 kind.name(),
                 self.dot.stride(),
                 self.columns,
+                self.channels,
                 self.inputs_first,
                 self.indexed,
                 self.certify,
@@ -284,7 +342,7 @@ impl KernelMetadata for Kernel {
 impl CubeKernel for Kernel {
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
-            Dim3::new_1d(THREADS),
+            Dim3::new_1d(self.threads()),
             ExecutionMode::Checked,
             AddressType::U32,
         );
@@ -299,13 +357,21 @@ impl CubeKernel for Kernel {
         let kind = StoredTensorEncoding::Quantized(self.dot.0);
         let name = kind.name();
         let stride = self.dot.stride();
-        let entry = format!("zg_{}_rows", name.to_ascii_lowercase());
+        let matrix = self.columns >= 32;
+        let short = matches!(self.dot.0, QuantScheme::Q8_0 | QuantScheme::Iq4Nl);
+        let operation = if matrix { "matrix" } else { "rows" };
+        let entry = format!("zg_{}_{operation}", name.to_ascii_lowercase());
         // Instantiate only this dot and its codec table, not every variant
         // for each compilation. No expanded weights or auxiliary binding.
         let mut source = format!(
-            "#define ZG_COLUMNS {}\n#define ZG_INPUTS_FIRST {}\n\
+            "#define ZG_MATRIX {}\n#define ZG_SHORT_BLOCK {}\n#define ZG_THREADS {}\n\
+             #define ZG_COLUMNS {}\n#define ZG_CHANNELS {}\n#define ZG_INPUTS_FIRST {}\n\
              #define ZG_INDEXED {}\n#define ZG_CERTIFY {}\n#define ZG_NONFINITE_VALUE {}u\n{SOURCE}\n",
+            u8::from(matrix),
+            u8::from(short),
+            self.threads(),
             self.columns,
+            self.channels,
             u8::from(self.inputs_first),
             u8::from(self.indexed),
             u8::from(self.certify),

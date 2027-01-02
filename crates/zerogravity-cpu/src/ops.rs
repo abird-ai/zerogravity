@@ -15,8 +15,9 @@ pub use attention::{
     source_attention_value,
 };
 pub use experts::{
-    ExpertGroup, grouped_expert_dispatch_bytes, grouped_experts, grouped_experts_tiled,
-    ranked_expert_batches, ranked_expert_rows, try_grouped_experts_tiled,
+    ExpertGroup, PARALLEL_EXPERTS, grouped_expert_dispatch_bytes, grouped_experts,
+    grouped_experts_tiled, ranked_expert_batches, ranked_expert_rows, try_grouped_experts_tiled,
+    try_parallel_experts,
 };
 pub use gdn::{
     GdnRecurrentHeads, GdnRow, gdn_conv_propose, gdn_conv_sequence, gdn_conv_step,

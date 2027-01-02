@@ -3,20 +3,9 @@
 __device__ __forceinline__ bool attention_word(float x) {
     return finite_word(x) && (__float_as_uint(x) & 0xffffu) == 0;
 }
-__device__ __forceinline__ float attention_fma(float a,float b,float c) {
-    float r;
-    asm("v_fma_f32 %0, %1, %2, %3" : "=v"(r) : "v"(a), "v"(b), "v"(c));
-    return r;
-}
 __device__ __forceinline__ unsigned attention_group(unsigned tile,unsigned heads,unsigned ht,unsigned rt) {
     const unsigned groups=heads/ht;
     return (tile/groups)*rt*heads+(tile%groups)*ht;
-}
-
-// A packed wave owns an independent token tile/stripe. Make the
-// wave-uniform coordinate explicit to the scalar address lowering.
-__device__ __forceinline__ unsigned attention_wave() {
-    return __builtin_amdgcn_readfirstlane(threadIdx.x/32);
 }
 
 // Pair the two original 32-lane halves; one aligned uint4 per
@@ -89,17 +78,10 @@ __device__ __forceinline__ unsigned compact_token(unsigned token,unsigned shift)
 // into its FP32 add without changing the tree or the rounding mode.
 template<bool Dpp>
 __device__ __forceinline__ float score_reduce(float dot) {
-#if defined(__gfx1151__)
     if constexpr(Dpp) {
-    dot=ordered_add(dot,__shfl_xor(dot,16,32));
-    float r;
-    asm("v_add_f32_dpp %0, %1, %1 row_xmask:8 row_mask:0xf bank_mask:0xf" : "=v"(r) : "v"(dot));
-    asm("v_add_f32_dpp %0, %1, %1 row_xmask:4 row_mask:0xf bank_mask:0xf" : "=v"(dot) : "v"(r));
-    asm("v_add_f32_dpp %0, %1, %1 row_xmask:2 row_mask:0xf bank_mask:0xf" : "=v"(r) : "v"(dot));
-    asm("v_add_f32_dpp %0, %1, %1 row_xmask:1 row_mask:0xf bank_mask:0xf" : "=v"(dot) : "v"(r));
-        return dot;
+        dot=ordered_add(dot,__shfl_xor(dot,16,32));
+        return ordered_sum_lanes8(ordered_xor_add<8>(dot));
     }
-#endif
     #pragma unroll
     for(unsigned stride=16;stride;stride>>=1)
         dot=ordered_add(dot,__shfl_xor(dot,stride,32));
@@ -113,7 +95,7 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
         kh=info[4], ht=info[5], rt=info[6];
     unsigned shift=0;
     if constexpr(Paged)shift=info[7];
-    const unsigned wave=Packed?attention_wave():threadIdx.x/32;
+    const unsigned wave=Packed?ordered_wave_id():threadIdx.x/32;
     const unsigned token=(blockIdx.x*4+wave)*KT, lane=threadIdx.x&31;
     if(token>=tokens)return;
     // Only complete, aligned four-score tiles use vector stores. Ragged
@@ -164,8 +146,8 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
                         a[t]=__builtin_fmaf(q[2*i],k[t][2*i],a[t]);
                         b[t]=__builtin_fmaf(q[2*i+1],k[t][2*i+1],b[t]);
                     } else {
-                        a[t]=attention_fma(q[2*i],k[t][2*i],a[t]);
-                        b[t]=attention_fma(q[2*i+1],k[t][2*i+1],b[t]);
+                        a[t]=ordered_fma(q[2*i],k[t][2*i],a[t]);
+                        b[t]=ordered_fma(q[2*i+1],k[t][2*i+1],b[t]);
                     }
                 }
             }

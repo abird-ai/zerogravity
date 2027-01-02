@@ -26,11 +26,9 @@ SOFTWARE.
 // GGML AVX FP32 dot: combine the four eight-lane sums, then halves,
 // then adjacent pairs. The last two strides are not interchangeable.
 __device__ __forceinline__ float source_sum32(float dot) {
-    #pragma unroll
-    for(unsigned stride=16;stride>=4;stride>>=1)
-        dot=ordered_add(dot,__shfl_xor(dot,stride,32));
-    dot=ordered_add(dot,__shfl_xor(dot,1,32));
-    return ordered_add(dot,__shfl_xor(dot,2,32));
+    dot=ordered_add(dot,__shfl_xor(dot,16,32));
+    dot=ordered_xor_add<4>(ordered_xor_add<8>(dot));
+    return ordered_xor_add<2>(ordered_xor_add<1>(dot));
 }
 
 // One wave per source dot. A ragged tail follows the complete reduction
@@ -39,7 +37,7 @@ __device__ __forceinline__ float source_wave_dot(const float* a, const float* b,
     const unsigned lane = threadIdx.x % 32, full = width & ~31u;
     float dot = 0.0f;
     for (unsigned i = lane; i < full; i += 32) {
-        asm("v_fma_f32 %0, %1, %2, %3" : "=v"(dot) : "v"(a[i]), "v"(b[i]), "v"(dot));
+        dot = ordered_fma(a[i], b[i], dot);
     }
     dot = source_sum32(dot);
     if (!lane) {

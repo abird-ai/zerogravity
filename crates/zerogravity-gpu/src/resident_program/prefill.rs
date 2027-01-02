@@ -8,13 +8,15 @@ use super::*;
 mod attention;
 
 /// Fallback arena width. Smaller groups reuse the same allocation.
-pub(crate) const ROWS: usize = 8;
+const ROWS: usize = 8;
+// Narrow arenas can still split one ordinary prompt turn into smaller tiles.
+const TURN_ROWS: usize = 4 * ROWS;
 // Keep the original long-context reservation even when a wider tile is possible.
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 pub(super) const BASE_TILE_ROWS: usize = 2 * ROWS;
 // Bound live bindings and queued work to one serving quantum. Larger
 // direct session calls retain their original step completion boundaries.
-pub(crate) const MAX_FLIGHT_ROWS: usize = 4 * ROWS;
+pub(crate) const MAX_FLIGHT_ROWS: usize = 128;
 
 pub(crate) struct Position {
     pub parameters: RuntimeParameters,
@@ -60,7 +62,7 @@ pub(crate) struct Widths {
 
 impl Widths {
     pub(crate) fn prefix(self, positions: usize) -> usize {
-        if positions > MAX_FLIGHT_ROWS {
+        if positions > self.maximum.max(TURN_ROWS) {
             return 0;
         }
         positions / self.minimum * self.minimum
@@ -157,7 +159,10 @@ impl Layout {
         if !crate::hip::gfx1151_wave32(client, 128) {
             return Ok(None);
         }
-        for rows in [MAX_FLIGHT_ROWS, BASE_TILE_ROWS, ROWS] {
+        for rows in [MAX_FLIGHT_ROWS, 64, TURN_ROWS, BASE_TILE_ROWS, ROWS] {
+            if rows > plan.prefix_capacity() {
+                continue;
+            }
             if let Some(layout) = Self::for_rows(client, plan, base, available, rows)? {
                 return Ok(Some(layout));
             }
@@ -223,7 +228,7 @@ impl Layout {
                     if *groups > grid.0 as usize / rows {
                         return Ok(RowMode::Unsupported);
                     }
-                    if input / groups > crate::hip::ordered_f32::MAX_HEAD_WIDTH {
+                    if input / groups > crate::hip::ordered_f32::MAX_RMS_WIDTH {
                         if (input * rows).div_ceil(32) > grid.0 as usize {
                             return Ok(RowMode::Unsupported);
                         }
@@ -237,9 +242,6 @@ impl Layout {
                     let input = plan.values()[node.inputs[0].0 as usize].capacity_elements()?;
                     if row_view(*view, input, rows).is_some() {
                         RowMode::Wide
-                    } else if grow && row_view(*view, input, BASE_TILE_ROWS).is_some() {
-                        // Don't turn a wide copy into a serial span at the word limit.
-                        RowMode::Unsupported
                     } else {
                         RowMode::Ordered
                     }

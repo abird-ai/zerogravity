@@ -32,7 +32,23 @@ SOFTWARE.
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
-pub(super) use avx2::{eight_dot, four_dot, is_grid, sixteen_dot};
+pub(super) use avx2::{
+    PAIR_BYTES, PanelCache, PanelSlot, eight_dot, four_dot, grid32_dot, is_grid, matrix_panel,
+    sixteen_dot, vnni,
+};
+
+/// Prefer complete SIMD reader groups on repeated tiles. This is a scheduling
+/// hint, not a batch limit: the final partial tile keeps the logical reduction.
+pub fn projection_reader_rows(limit: usize) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if avx2::available() {
+        let group = if limit >= 16 && avx2::vnni() { 16 } else { 8 };
+        if limit >= group {
+            return limit - limit % group;
+        }
+    }
+    limit
+}
 
 mod float;
 use super::dot_row;
@@ -1332,8 +1348,58 @@ mod tests {
                         "four-column tile {scheme:?} {mode:?}"
                     );
                 }
+                // Reuse these rows through the window scheduler. A ragged
+                // band shares the same stripe with eight, four and one reader.
+                if batch.uses_block_dot(kind) {
+                    use crate::source::{
+                        MatVecRegion, SourceIdentity,
+                        batch::{BatchInputs, StripeBudget},
+                    };
+                    let inputs = columns.each_ref().map(Vec::as_slice);
+                    let mut weights = row.repeat(17);
+                    weights[row.len()..2 * row.len()].rotate_left(bytes);
+                    let window = MatVecRegion {
+                        source_identity: SourceIdentity::unbound(),
+                        tensor_name: "packed.weight",
+                        kind,
+                        columns: input.len(),
+                        rows: 17,
+                        packed_weights: &weights,
+                        activation: &input,
+                    };
+                    for n in [29, 32] {
+                        let mut outputs = vec![f32::NAN; n * 18];
+                        let mut tile = BatchInputs::new(&inputs[..n]);
+                        tile.prepare::<true>(encoding, input.len(), 18, 0, Some((kind, batch, 32)))
+                            .unwrap()
+                            .project_window::<true>(
+                                window,
+                                None,
+                                &mut outputs[1..],
+                                batch,
+                                StripeBudget::Prompt(32),
+                                &false.into(),
+                            )
+                            .unwrap();
+                        for (out, pack) in outputs.chunks_exact(18).zip(&packs) {
+                            assert!(out[0].is_nan());
+                            for (value, w) in out[1..].iter().zip(weights.chunks_exact(row.len())) {
+                                assert_eq!(
+                                    value.to_bits(),
+                                    portable_dot(kind, w, &[], pack, batch).to_bits(),
+                                    "{scheme:?} panel {n}"
+                                );
+                            }
+                        }
+                    }
+                }
                 let grid = iq::codebook(scheme).is_some();
-                if grid || matches!(scheme, QuantScheme::Q2K | QuantScheme::Q6K) {
+                if grid
+                    || matches!(
+                        scheme,
+                        QuantScheme::Q2K | QuantScheme::Q6K | QuantScheme::Iq4Xs
+                    )
+                {
                     let paired = packs.first_chunk().unwrap();
                     let dot = sixteen_dot(kind, paired, batch);
                     if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni")
@@ -1347,6 +1413,16 @@ mod tests {
                                 .map(|p| portable_dot(kind, &row, &[], p, batch).to_bits()),
                             "paired low-bit tile {scheme:?}"
                         );
+                        if grid {
+                            let all = grid32_dot(kind, &packs, batch).unwrap()(&row);
+                            assert_eq!(
+                                all.map(f32::to_bits),
+                                packs
+                                    .each_ref()
+                                    .map(|p| portable_dot(kind, &row, &[], p, batch).to_bits()),
+                                "two-band grid {scheme:?}"
+                            );
+                        }
                     } else {
                         assert!(dot.is_none());
                     }
@@ -1470,13 +1546,25 @@ mod tests {
             let kind = StoredTensorEncoding::Quantized(scheme);
             let batch = GgmlBatch::Tiled;
             let actual = sixteen_dot(kind, &packs, batch).unwrap()(row);
-            assert_eq!(
-                actual.map(f32::to_bits),
-                packs
-                    .each_ref()
-                    .map(|p| portable_dot(kind, row, &[], p, batch).to_bits()),
-                "{scheme:?}"
-            );
+            let expected = packs
+                .each_ref()
+                .map(|p| portable_dot(kind, row, &[], p, batch).to_bits());
+            assert_eq!(actual.map(f32::to_bits), expected, "{scheme:?}");
+            if let Some(panel) = matrix_panel(kind, &packs, batch) {
+                let mut out = [[0.; 4]; 16];
+                panel.project(
+                    kind,
+                    &mut out.each_mut().map(|x| &mut x[..]),
+                    &row.repeat(4),
+                    row.len(),
+                    0,
+                );
+                assert_eq!(
+                    out.map(|col| col.map(f32::to_bits)),
+                    expected.map(|v| [v; 4]),
+                    "{scheme:?} panel"
+                );
+            }
         };
         let mut row = [0xff; 176]; // maximum codes, scales and minima
         row[..4].copy_from_slice(&[0, 0x3c, 0, 0x38]);
@@ -1495,6 +1583,15 @@ mod tests {
             let mut shifted = [0x87; 56]; // opposite shifts within each 16-code group
             shifted[48..].copy_from_slice(&[7, 0, 7, 0, 7, 0xc0, 7, 0x30]);
             check(QuantScheme::Iq1M, &shifted);
+            // Extreme folded weights (-135, +135) with a nonzero block sum.
+            let mut ternary = [0xff; 50];
+            ternary[..2].copy_from_slice(&row[..2]);
+            ternary[2..6].fill(0);
+            for meta in ternary[34..].chunks_exact_mut(2) {
+                meta.copy_from_slice(&0x7fffu16.to_le_bytes());
+            }
+            ternary[34..36].copy_from_slice(&0xf000u16.to_le_bytes());
+            check(QuantScheme::Iq1S, &ternary);
         }
     }
 

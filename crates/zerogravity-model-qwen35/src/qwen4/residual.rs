@@ -26,12 +26,14 @@ use zerogravity_cpu::ops::{GgmlBatch, grouped_expert_dispatch_bytes};
 pub(super) struct PromptTiles {
     pub projection: usize,
     pub expert_workspace: usize,
+    pub parallel_experts: bool,
 }
 
 impl PromptTiles {
     pub const SINGLE: Self = Self {
         projection: 1,
         expert_workspace: 0,
+        parallel_experts: false,
     };
 
     pub fn wide(c: &TextConfig, projection: usize) -> Result<Self> {
@@ -44,6 +46,7 @@ impl PromptTiles {
         Ok(Self {
             projection,
             expert_workspace: super::state::extent(bytes)?,
+            parallel_experts: false,
         })
     }
 }

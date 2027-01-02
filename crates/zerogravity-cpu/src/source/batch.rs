@@ -195,8 +195,7 @@ impl GgmlBatch {
 pub struct SourceBatch<'a> {
     source: &'a SourceWeights,
     tile: BatchInputs<'a>,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
-    window_prompt: Option<usize>,
+    prompt: Option<usize>,
 }
 
 impl<'a> SourceBatch<'a> {
@@ -204,15 +203,14 @@ impl<'a> SourceBatch<'a> {
         Self {
             source,
             tile: BatchInputs::new(inputs),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
-            window_prompt: None,
+            prompt: None,
         }
     }
 
-    /// Map an admitted prompt. Direct matrices split by input tile. A streamed
-    /// microbatch can invoke `project` once for the whole prompt, splitting
+    /// Map an admitted prompt. Direct matrices can combine two concurrently
+    /// admitted bands. A streamed microbatch can project the whole prompt, splitting
     /// into at most `rows` readers inside each authenticated window. Admit all
-    /// outputs, one pack per input and one temporary striped copy.
+    /// outputs and a pack plus a striped copy for every input.
     pub fn map_prompt<T: Send>(
         source: &'a SourceWeights,
         inputs: &'a [&'a [f32]],
@@ -220,13 +218,27 @@ impl<'a> SourceBatch<'a> {
         project: impl Fn(&mut Self, std::ops::Range<usize>) -> Result<T> + Sync,
     ) -> Result<Vec<T>> {
         #[cfg(all(feature = "cache", target_os = "linux"))]
+        let streamed = source.gguf_windows().is_some();
+        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        let streamed = false;
+        // Both output bands already live until the caller consumes them.
+        // Price the pack and stripe, not another copy of the borrowed F32
+        // inputs. Keep their combined payload within one 2 MiB plane.
+        #[cfg(target_arch = "x86_64")]
+        let pair = rows == 16
+            && inputs.len() == 32
+            && inputs
+                .iter()
+                .all(|x| x.len() <= PLANE_WORDS * size_of::<f32>() / 32 / quantization::PAIR_BYTES)
+            && quantization::vnni();
+        #[cfg(not(target_arch = "x86_64"))]
+        let pair = false;
         if (1..=MAX_ROWS).contains(&rows)
-            && inputs.len() > rows
-            && inputs.len() <= GgmlBatch::MICROBATCH_ROWS
-            && source.gguf_windows().is_some()
+            && (1..=GgmlBatch::MICROBATCH_ROWS).contains(&inputs.len())
+            && (streamed || pair)
         {
             let mut prompt = Self::new(source, inputs);
-            prompt.window_prompt = Some(rows);
+            prompt.prompt = Some(rows);
             return Ok(vec![project(&mut prompt, 0..inputs.len())?]);
         }
         Self::map_tiles(source, inputs, rows, project)
@@ -281,9 +293,14 @@ impl<'a> SourceBatch<'a> {
             let active = std::sync::atomic::AtomicBool::new(false);
             let cancelled = _cancelled.unwrap_or(&active);
             return self.source.with_gguf_projection(name, |projection| {
-                if let Some(rows) = self.window_prompt {
+                if let Some(rows) = self.prompt {
                     return self.tile.project_windows::<true>(
-                        windows, projection, batch, first, rows, cancelled,
+                        windows,
+                        projection,
+                        batch,
+                        first,
+                        StripeBudget::Prompt(rows),
+                        cancelled,
                     );
                 }
                 super::GgufInput::batch_with(windows, self.tile.inputs, batch, cancelled)
@@ -293,7 +310,8 @@ impl<'a> SourceBatch<'a> {
         let cpu = SourceCpu::new(self.source);
         let scale = cpu.gguf_projection_scale(name);
         let matrix = cpu.projection(name, self.tile.input(first)?, scale.is_some())?;
-        self.tile.matmul_region(batch, matrix, scale, first)
+        self.tile
+            .matmul_region(batch, matrix, scale, first, self.prompt)
     }
 
     pub fn project_scaled(
@@ -312,7 +330,8 @@ impl<'a> SourceBatch<'a> {
     ) -> Result<Vec<f32>> {
         let (matrix, scale) =
             scaled_projection_region(self.source, projection, self.tile.input(first)?)?;
-        self.tile.matmul_region(batch, matrix, Some(scale), first)
+        self.tile
+            .matmul_region(batch, matrix, Some(scale), first, self.prompt)
     }
 }
 
@@ -336,6 +355,8 @@ pub(super) fn compatible<T>(
 pub(super) struct BatchInputs<'a> {
     inputs: &'a [&'a [f32]],
     packs: Option<(ActivationRow, Vec<QuantizedActivation>)>,
+    #[cfg(target_arch = "x86_64")]
+    panels: quantization::PanelCache,
 }
 
 impl<'a> BatchInputs<'a> {
@@ -343,6 +364,8 @@ impl<'a> BatchInputs<'a> {
         Self {
             inputs,
             packs: None,
+            #[cfg(target_arch = "x86_64")]
+            panels: quantization::PanelCache::default(),
         }
     }
 
@@ -367,12 +390,23 @@ impl<'a> BatchInputs<'a> {
         matrix: MatVecRegion<'_>,
         scale: Option<&[[u8; 4]]>,
         first: usize,
+        prompt: Option<usize>,
     ) -> Result<Vec<f32>> {
         let encoding =
             activation_encoding(matrix.kind, ProjectionContract::Source, scale.is_some())?;
-        let packed = self.prepare::<false>(encoding, matrix.columns, matrix.rows, first)?;
-        let mut output = vec![0.; matrix.rows * packed.inputs.len()];
+        // Combining output storage must not admit an oversized single band.
+        let paired = prompt.is_some_and(|rows| {
+            self.inputs.len() <= MAX_ROWS
+                && rows <= projection_batch_rows(matrix.columns.max(matrix.rows))
+        });
         let reduction = batch.projection(matrix.kind, matrix.rows, false);
+        let readers = Some((matrix.kind, reduction, MAX_ROWS));
+        let packed = if paired {
+            self.prepare::<true>(encoding, matrix.columns, matrix.rows, first, readers)?
+        } else {
+            self.prepare::<false>(encoding, matrix.columns, matrix.rows, first, readers)?
+        };
+        let mut output = vec![0.; matrix.rows * packed.inputs.len()];
         packed.project_into::<true>(matrix, scale, &mut output, reduction)?;
         Ok(output)
     }
@@ -383,6 +417,7 @@ impl<'a> BatchInputs<'a> {
         columns: usize,
         rows: usize,
         first: usize,
+        _readers: Option<(StoredTensorEncoding, GgmlBatch, usize)>,
     ) -> Result<PackedBatch<'_>> {
         let inputs = self
             .inputs
@@ -403,14 +438,19 @@ impl<'a> BatchInputs<'a> {
         }
         // Both ranges end at the same row of this immutable tile. Drop
         // a shorter suffix before widening; only one pack set is admitted.
+        let row = encoding.row(columns)?;
         if self
             .packs
             .as_ref()
-            .is_some_and(|(_, packs)| packs.len() < inputs.len())
+            .is_some_and(|(have, packs)| *have != row || packs.len() < inputs.len())
         {
             self.packs = None;
+            #[cfg(target_arch = "x86_64")]
+            {
+                self.panels = quantization::PanelCache::default();
+            }
         }
-        let packs = compatible(&mut self.packs, encoding.row(columns)?, || {
+        let packs = compatible(&mut self.packs, row, || {
             inputs
                 .iter()
                 .map(|input| QuantizedActivation::prepare(encoding, input))
@@ -419,6 +459,8 @@ impl<'a> BatchInputs<'a> {
         Ok(PackedBatch {
             inputs,
             packs: &packs[packs.len() - inputs.len()..],
+            #[cfg(target_arch = "x86_64")]
+            panels: self.panels.select(inputs.len(), _readers),
             stride: rows,
         })
     }
@@ -427,7 +469,45 @@ impl<'a> BatchInputs<'a> {
 pub(super) struct PackedBatch<'a> {
     pub(super) inputs: &'a [&'a [f32]],
     packs: &'a [QuantizedActivation],
+    #[cfg(target_arch = "x86_64")]
+    panels: &'a [quantization::PanelSlot],
     stride: usize,
+}
+
+/// Concurrent input tiles require a striped copy for the entire prompt.
+#[cfg(any(
+    test,
+    all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    )
+))]
+#[derive(Clone, Copy)]
+pub(super) enum StripeBudget {
+    Tile,
+    Prompt(usize),
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    )
+))]
+impl StripeBudget {
+    pub(super) fn reader_rows(self, width: usize, inputs: usize, striped: bool) -> usize {
+        let limit = match self {
+            Self::Tile => MAX_ROWS,
+            Self::Prompt(limit) => limit,
+        };
+        let rows = limit.min(projection_batch_rows(width));
+        if striped && inputs > rows {
+            quantization::projection_reader_rows(rows)
+        } else {
+            rows
+        }
+    }
 }
 
 impl PackedBatch<'_> {
@@ -446,23 +526,36 @@ impl PackedBatch<'_> {
         scale: Option<&[[u8; 4]]>,
         output: &mut [f32],
         batch: GgmlBatch,
-        limit: usize,
+        budget: StripeBudget,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<()> {
-        let rows = limit.min(projection_batch_rows(matrix.columns.max(self.stride)));
-        let tiles = self.inputs.chunks(rows).zip(self.packs.chunks(rows));
-        for ((inputs, packs), out) in tiles.zip(output.chunks_mut(rows * self.stride)) {
+        let rows = budget.reader_rows(matrix.columns.max(self.stride), self.inputs.len(), STRIPED);
+        let project = |(i, out): (usize, &mut [f32])| {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(Error::State("GGUF projection cancelled".into()));
             }
+            let range = i * rows..((i + 1) * rows).min(self.inputs.len());
             let tile = PackedBatch {
-                inputs,
-                packs,
+                inputs: &self.inputs[range.clone()],
+                packs: &self.packs[range],
+                #[cfg(target_arch = "x86_64")]
+                panels: self.panels.get(i..=i).unwrap_or_default(),
                 stride: self.stride,
             };
-            tile.project_into::<STRIPED>(matrix, scale, out, batch)?;
+            tile.project_into::<STRIPED>(matrix, scale, out, batch)
+        };
+        // One pool entry per window, not per reader group. The last column
+        // may be shorter because the caller offset the window destination.
+        let words = rows * self.stride;
+        if self.inputs.len() > rows && matches!(budget, StripeBudget::Prompt(_)) {
+            crate::runtime::record_generic_rayon();
+            output
+                .par_chunks_mut(words)
+                .enumerate()
+                .try_for_each(project)
+        } else {
+            output.chunks_mut(words).enumerate().try_for_each(project)
         }
-        Ok(())
     }
 
     // The caller offsets the destination by the first row in this weight window.
@@ -475,15 +568,50 @@ impl PackedBatch<'_> {
         batch: GgmlBatch,
     ) -> Result<()> {
         let row_bytes = checked_row_bytes(matrix)?;
+        self.project_dots::<STRIPED>(matrix, scale, output, batch, row_bytes)?;
+        output.chunks_mut(self.stride).try_for_each(|col| {
+            finish_projection(matrix.tensor_name, scale, &mut col[..matrix.rows])
+        })
+    }
+
+    fn project_dots<const STRIPED: bool>(
+        &self,
+        matrix: MatVecRegion<'_>,
+        scale: Option<&[[u8; 4]]>,
+        output: &mut [f32],
+        batch: GgmlBatch,
+        row_bytes: usize,
+    ) -> Result<()> {
         // Select once per window. Short tails keep the narrower dots,
         // including the single-row fallback for Q8 extremes without VNNI.
         #[cfg(target_arch = "x86_64")]
-        let (pairs, wide, narrow, paired, wide_len, tiled) = {
+        let local = quantization::PanelSlot::new();
+        #[cfg(target_arch = "x86_64")]
+        let (panel, full, pairs, wide, narrow, paired, wide_len, tiled) = {
             use super::{
                 QuantScheme::{Q1_0, Q4K, Q5K, Q8_0},
                 StoredTensorEncoding::Quantized,
             };
-            let mut groups = self.packs.as_chunks::<16>().0.iter();
+            // A ragged prompt can still share its complete matrix bands.
+            // The same weight stripe feeds the remaining vector readers.
+            let panel = if STRIPED {
+                self.panels
+                    .first()
+                    .unwrap_or(&local)
+                    .get_or_init(|| quantization::matrix_panel(matrix.kind, self.packs, batch))
+                    .as_ref()
+            } else {
+                None
+            };
+            let full = if STRIPED && panel.is_none() {
+                self.packs
+                    .first_chunk()
+                    .and_then(|p| quantization::grid32_dot(matrix.kind, p, batch))
+            } else {
+                None
+            };
+            let covered = panel.map_or(usize::from(full.is_some()) * 32, |p| p.inputs());
+            let mut groups = self.packs[covered..].as_chunks::<16>().0.iter();
             let pairs: [_; MAX_ROWS / 16] = std::array::from_fn(|_| {
                 if !STRIPED || (scale.is_some() && matches!(matrix.kind, Quantized(Q1_0 | Q8_0))) {
                     return None;
@@ -492,7 +620,7 @@ impl PackedBatch<'_> {
                     .next()
                     .and_then(|p| quantization::sixteen_dot(matrix.kind, p, batch))
             });
-            let paired = pairs.iter().take_while(|d| d.is_some()).count() * 16;
+            let paired = covered + pairs.iter().take_while(|d| d.is_some()).count() * 16;
             // Grid readers borrow the original packs, including routed groups
             // without space for striped copies. Affine K stages only metadata.
             let groups = if STRIPED
@@ -521,7 +649,7 @@ impl PackedBatch<'_> {
                 })
             });
             let tiled = wide_len + narrow.iter().take_while(|d| d.is_some()).count() * 4;
-            (pairs, wide, narrow, paired, wide_len, tiled)
+            (panel, full, pairs, wide, narrow, paired, wide_len, tiled)
         };
         #[cfg(not(target_arch = "x86_64"))]
         let tiled = 0;
@@ -540,7 +668,16 @@ impl PackedBatch<'_> {
             |cols, rows, start| {
                 #[cfg(target_arch = "x86_64")]
                 {
-                    project_tiles(&pairs, &mut cols[..paired], rows, row_bytes, start);
+                    if let Some(panel) = panel {
+                        panel.project(matrix.kind, &mut cols[..paired], rows, row_bytes, start);
+                    } else if full.is_some() {
+                        project_tiles(std::slice::from_ref(&full), cols, rows, row_bytes, start);
+                    } else {
+                        project_tiles(&pairs, &mut cols[..paired], rows, row_bytes, start);
+                    }
+                    if paired == cols.len() {
+                        return Ok(());
+                    }
                     project_tiles(&wide, &mut cols[paired..wide_len], rows, row_bytes, start);
                     project_tiles(&narrow, &mut cols[wide_len..tiled], rows, row_bytes, start);
                 }
@@ -551,10 +688,7 @@ impl PackedBatch<'_> {
                 }
                 Ok(())
             },
-        )?;
-        output.chunks_mut(self.stride).try_for_each(|col| {
-            finish_projection(matrix.tensor_name, scale, &mut col[..matrix.rows])
-        })
+        )
     }
 }
 
@@ -573,10 +707,14 @@ pub(crate) fn project_stripes(
     let mut columns = output.chunks_mut(stride);
     let columns: [_; MAX_ROWS] =
         std::array::from_fn(|_| columns.next().map(|c| &mut c[..rows]).unwrap_or_default());
-    let stripe = (32 * 1024 / row_bytes).clamp(8, 128).min(rows);
+    // Only the final stripe may leave a partial eight-channel panel.
+    let stripe = (32 * 1024 / row_bytes)
+        .clamp(8, 128)
+        .next_multiple_of(8)
+        .min(rows);
     crate::runtime::record_generic_rayon();
     rayon::iter::split((columns, weights), |(mut cols, weights)| {
-        let mid = cols[0].len() / 2;
+        let mid = (cols[0].len() / 2) & !7;
         if mid < stripe {
             return ((cols, weights), None);
         }

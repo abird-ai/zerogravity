@@ -261,7 +261,8 @@ fn row_view(view: TensorView, input: usize, rows: usize) -> Option<TensorView> {
     } else {
         return None;
     }
-    (wide.elements().ok()? <= crate::program_kernels::MAX_WORD_OPS).then_some(wide)
+    wide.validate(input.checked_mul(rows)?).ok()?;
+    (wide.width <= crate::program_kernels::MAX_WORD_OPS).then_some(wide)
 }
 
 /// Every View is already physically packed by this lowerer. Contiguous can
@@ -866,7 +867,7 @@ impl LegacyProgram {
             && match op {
                 PlanOperation::Rms { gamma, .. } => {
                     self.constants[gamma.0 as usize].size_in_used()
-                        <= crate::hip::ordered_f32::MAX_HEAD_WIDTH as u64 * 4
+                        <= crate::hip::ordered_f32::MAX_RMS_WIDTH as u64 * 4
                 }
                 PlanOperation::Rope { geometry, .. } => {
                     geometry.rotate / 2 <= crate::rope_angles::MAX_HALF
@@ -3233,17 +3234,26 @@ impl ResidentProgram {
                     Ok(preparation_dispatches + 1)
                 }
                 PlanOperation::View(view) => {
-                    self.copy::<true>(
-                        client,
-                        &input(0).handle,
-                        input(0).elements,
-                        &output(0).handle,
-                        output(0).elements,
-                        row_view(*view, input(0).elements / rows, rows)
-                            .ok_or_else(|| Error::State("invalid resident row view".into()))?,
-                        0,
-                    );
-                    Ok(1)
+                    let wide = row_view(*view, input(0).elements / rows, rows)
+                        .ok_or_else(|| Error::State("invalid resident row view".into()))?;
+                    // A wide slab may exceed the word limit, never a single row.
+                    let limit = crate::program_kernels::MAX_WORD_OPS / wide.width;
+                    for first in (0..wide.rows).step_by(limit) {
+                        self.copy::<true>(
+                            client,
+                            &input(0).handle,
+                            input(0).elements,
+                            &output(0).handle,
+                            output(0).elements,
+                            TensorView {
+                                offset: wide.offset + first * wide.row_stride,
+                                rows: (wide.rows - first).min(limit),
+                                ..wide
+                            },
+                            first * wide.width,
+                        );
+                    }
+                    Ok(wide.rows.div_ceil(limit))
                 }
                 PlanOperation::Contiguous => {
                     // Cold binding aliases the entire already-packed input.

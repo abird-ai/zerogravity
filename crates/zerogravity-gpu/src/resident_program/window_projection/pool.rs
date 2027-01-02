@@ -302,40 +302,40 @@ impl Bank<'_> {
         let closes = closed != 0;
         let complete = (self.cursor + rows) / g.ratio;
         let k = row.selected.len();
-        let mut init = owner.initialize(root, host)?;
+        let mut turn = owner.turn(root, host);
         let mut accesses = Vec::with_capacity(17);
         let mut bind = |lease: ResidentLease, access| {
             let handle = lease.handle();
             accesses.push((lease, access));
             handle
         };
-        let key = bind(init.upload_bytes(f32::as_bytes(row.key), Scratch)?, Read);
+        let key = bind(turn.upload_bytes(f32::as_bytes(row.key), Scratch)?, Write);
         let pooled = bind(
-            init.allocate_empty(4 * width * closed.max(1), Scratch)?,
+            turn.allocate_empty(4 * width * closed.max(1), Scratch)?,
             Write,
         );
-        let flags = init.upload_zeroed(4, Scratch)?;
+        let flags = turn.upload_zeroed(4, Scratch)?;
         let status = bind(flags.clone(), Write);
         let mut outputs = Vec::with_capacity(3);
         outputs.push(self.sums[next].clone());
         let mut back = Vec::with_capacity(2);
         let rotation = if closes || k != 0 {
-            let angles = bind(init.allocate_empty(4 * pairs, Scratch)?, Write);
+            let angles = bind(turn.allocate_empty(4 * pairs, Scratch)?, Write);
             let trig = bind(
-                init.allocate_empty(8 * pairs * closed.max(1), Scratch)?,
+                turn.allocate_empty(8 * pairs * closed.max(1), Scratch)?,
                 Write,
             );
             let tables = bind(
-                init.upload_bytes(f64::as_bytes(&TRIG_TABLES), Scratch)?,
-                Read,
+                turn.upload_bytes(f64::as_bytes(&TRIG_TABLES), Scratch)?,
+                Write,
             );
             let mut transform = |gamma: &[f32], n: usize, target| -> Result<Transform> {
                 Ok(Transform {
-                    gamma: bind(init.upload_bytes(f32::as_bytes(gamma), Scratch)?, Read),
-                    normalized: bind(init.allocate_empty(4 * n, Scratch)?, Write),
+                    gamma: bind(turn.upload_bytes(f32::as_bytes(gamma), Scratch)?, Write),
+                    normalized: bind(turn.allocate_empty(4 * n, Scratch)?, Write),
                     rotated: match target {
                         Some(view) => view,
-                        None => bind(init.allocate_empty(4 * n, Scratch)?, Write),
+                        None => bind(turn.allocate_empty(4 * n, Scratch)?, Write),
                     },
                 })
             };
@@ -351,13 +351,13 @@ impl Bank<'_> {
                 None
             } else {
                 let op = transform(row.query_gamma, row.query.len(), None)?;
-                let input = bind(init.upload_bytes(f32::as_bytes(row.query), Scratch)?, Read);
+                let input = bind(turn.upload_bytes(f32::as_bytes(row.query), Scratch)?, Write);
                 let scores = if split {
-                    Some(bind(init.allocate_empty(4 * complete, Scratch)?, Write))
+                    Some(bind(turn.allocate_empty(4 * complete, Scratch)?, Write))
                 } else {
                     None
                 };
-                let result = init.allocate_empty(4 * (k + 1), Scratch)?;
+                let result = turn.allocate_empty(4 * (k + 1), Scratch)?;
                 back.push(result.readback(0, result.bytes())?);
                 outputs.push(result.clone());
                 Some((input, op, scores, bind(result, Write)))
@@ -367,7 +367,6 @@ impl Bank<'_> {
             None
         };
         back.push(flags.readback(0, 4)?);
-        owner.settle(init, accesses.iter().map(|(l, _)| l)).await?;
         active(cancelled)?;
         let prior = &self.sums[self.working];
         let destination = &self.sums[next];
@@ -398,7 +397,7 @@ impl Bank<'_> {
                 next: &destination.handle(),
                 pooled: &pooled,
             }
-            .enqueue_with(client, width, &status, || owner.arm(root, &accesses, host))?;
+            .enqueue_with(client, width, &status, || turn.arm(&accesses))?;
             if let Some((angles, tables, trig, key_op, selection)) = rotation {
                 let prepare = |input: &Handle, op: &Transform, n, count, first| -> Result<()> {
                     Operation::RmsStreams {

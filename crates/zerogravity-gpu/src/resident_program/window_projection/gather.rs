@@ -145,47 +145,46 @@ impl HipWindowProjector {
         let host = self.staging(transfer)?;
         let values = self
             .with_weight_slot(weights, scratch, cancelled, async {
-                let mut init = self.initialize(0, &host)?;
+                let mut turn = self.turn(0, &host);
                 let streamed;
                 let weight = match input {
                     GatherWeight::Resident(lease, _) => lease,
                     GatherWeight::Streamed(packed) => {
-                        streamed = init.upload_bytes(packed, BufferRole::ImmutableWeights)?;
+                        streamed = turn.upload_bytes(packed, BufferRole::ImmutableWeights)?;
                         &streamed
                     }
                 };
                 let book = table
-                    .map(|t| init.upload_bytes(t, BufferRole::ImmutableWeights))
+                    .map(|t| turn.upload_bytes(t, BufferRole::ImmutableWeights))
                     .transpose()?;
-                let tokens = init.upload_bytes(u32::as_bytes(ids), BufferRole::Scratch)?;
-                let result = init.allocate_empty(value_bytes, BufferRole::Scratch)?;
+                let tokens = turn.upload_bytes(u32::as_bytes(ids), BufferRole::Scratch)?;
+                let result = turn.allocate_empty(value_bytes, BufferRole::Scratch)?;
                 let status = if codec.is_some() {
-                    init.allocate_empty(status_bytes, BufferRole::Scratch)?
+                    turn.allocate_empty(status_bytes, BufferRole::Scratch)?
                 } else {
-                    init.upload_zeroed(status_bytes, BufferRole::Scratch)?
+                    turn.upload_zeroed(status_bytes, BufferRole::Scratch)?
                 };
-                let reads = [weight, &tokens].into_iter().chain(book.iter());
-                let writes = [&result, &status];
-                let leases = reads.clone().chain(writes);
-                // The first read is already initialized for retained pages.
-                self.settle(init, leases.clone().skip(usize::from(retained != 0)))
-                    .await?;
+                let leases = [weight, &tokens, &result, &status]
+                    .into_iter()
+                    .chain(book.iter());
                 active(cancelled)?;
                 if !self.service.pairwise_disjoint_iter(leases.clone())? {
                     return Err(Error::State("HIP gather overlapping leases".into()));
                 }
-                for lease in leases {
+                for lease in leases.clone() {
                     BufferRange::new(&lease.handle())?.require_exact_len(lease.bytes())?;
                 }
                 let back = [
                     result.readback(0, value_bytes)?,
                     status.readback(0, status_bytes)?,
                 ];
-                let accesses = reads
-                    .map(|l| (l.clone(), DeviceAccess::Read))
-                    .chain(writes.into_iter().map(|l| (l.clone(), DeviceAccess::Write)))
+                let mut accesses = leases
+                    .map(|l| (l.clone(), DeviceAccess::Write))
                     .collect::<Vec<_>>();
-                let flight = self.arm(0, &accesses, &host)?;
+                if retained != 0 {
+                    accesses[0].1 = DeviceAccess::Read;
+                }
+                let flight = turn.arm(&accesses)?;
                 // SAFETY: complete rows, IDs within the bound vocabulary and
                 // disjoint full leases. BF16 pitch is even and unpadded.
                 unsafe {

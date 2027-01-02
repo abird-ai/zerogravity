@@ -29,7 +29,7 @@ pub use tensor_window::{
     TensorWindow, VerifiedExperts, VerifiedGather, VerifiedLookup, VerifiedMatrix,
     VerifiedParameter, VerifiedProjection, VerifiedTensorSource, VerifiedWindowPlan,
     WindowCacheStats, WindowMatrix, WindowMix, WindowModel, WindowOpenLimits, WindowProjector,
-    WindowStateImport, WindowSwiGlu, WindowWeight, WindowWorkspace,
+    WindowRankedSum, WindowStateImport, WindowSwiGlu, WindowWeight, WindowWorkspace,
 };
 
 /// One source identity, possibly backed by several independently verified

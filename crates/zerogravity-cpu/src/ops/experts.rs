@@ -199,6 +199,11 @@ impl<'a> ExpertGroup<'a> {
             .map(move |&(_, slot, _)| &self.input[slot / self.k * self.width..][..self.width])
     }
 
+    /// Original token/rank slot and weight for each row in `inputs()` order.
+    pub fn destinations(self) -> impl ExactSizeIterator<Item = (usize, f32)> + 'a {
+        self.routes.iter().map(|&(_, slot, weight)| (slot, weight))
+    }
+
     /// Borrow the whole activation when the selected tokens are consecutive.
     pub fn contiguous_input(self) -> Option<&'a [f32]> {
         // Per-token uniqueness and slot order make the endpoints sufficient.
@@ -282,16 +287,34 @@ pub fn ranked_expert_batches<const N: usize, I: ExactSizeIterator<Item = (usize,
     input: &[f32],
     k: usize,
     routes: impl ExactSizeIterator<Item = Result<I>>,
-    mut visit: impl FnMut(&[ExpertGroup<'_>]) -> Result<()>,
+    visit: impl FnMut(&[ExpertGroup<'_>]) -> Result<()>,
 ) -> Result<()> {
     let tokens = routes.len();
     let (width, slots) = batch_shape(input, tokens, k, N)?;
     let dispatch = group_routes(k, slots, routes)?;
-    let mut groups = expert_groups(input, k, width, tokens, &dispatch);
+    visit_batches::<N>(
+        expert_groups(input, k, width, tokens, &dispatch),
+        usize::MAX,
+        visit,
+    )
+}
+
+// Keep each group intact: both the aggregate activation rows and the
+// number of independently staged weight windows are bounded.
+fn visit_batches<'a, const N: usize>(
+    groups: impl Iterator<Item = ExpertGroup<'a>>,
+    rows: usize,
+    mut visit: impl FnMut(&[ExpertGroup<'a>]) -> Result<()>,
+) -> Result<()> {
+    let mut groups = groups.peekable();
     while let Some(first) = groups.next() {
         let mut batch = [first; N];
         let mut len = 1;
-        for group in groups.by_ref().take(N - 1) {
+        let mut left = rows - first.routes.len();
+        while len < N
+            && let Some(group) = groups.next_if(|g| g.routes.len() <= left)
+        {
+            left -= group.routes.len();
             batch[len] = group;
             len += 1;
         }
@@ -342,6 +365,69 @@ pub fn try_grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
     workspace: usize,
     project: impl FnMut(usize, &[&[f32]]) -> Result<Vec<f32>>,
 ) -> Result<Option<Vec<f32>>> {
+    try_reduce_groups(
+        input,
+        k,
+        routes,
+        tile,
+        workspace,
+        |dispatch, width, tile, visit| {
+            project_groups(input, k, width, tile, dispatch, project, visit)
+        },
+    )
+}
+
+/// Maximum simultaneous projection windows for [`try_parallel_experts`].
+pub const PARALLEL_EXPERTS: usize = 16;
+
+/// Project independent groups on the projection pool. The caller admits a
+/// full input tile of activations and `PARALLEL_EXPERTS` weight readers.
+/// Retire in dispatch order, so the serial pending-row bound still holds.
+pub fn try_parallel_experts<I: ExactSizeIterator<Item = (usize, f32)>>(
+    input: &[f32],
+    k: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+    workspace: usize,
+    project: impl Fn(usize, &[&[f32]]) -> Result<Vec<f32>> + Sync,
+) -> Result<Option<Vec<f32>>> {
+    use rayon::prelude::*;
+    let tokens = routes.len();
+    try_reduce_groups(
+        input,
+        k,
+        routes,
+        tokens,
+        workspace,
+        |dispatch, width, tile, mut visit| {
+            let groups = expert_groups(input, k, width, tile, dispatch);
+            crate::runtime::record_generic_rayon();
+            visit_batches::<PARALLEL_EXPERTS>(groups, tile, |batch| {
+                let mut outputs = [const { Ok(Vec::new()) }; PARALLEL_EXPERTS];
+                outputs[..batch.len()]
+                    .par_iter_mut()
+                    .zip(batch)
+                    .for_each(|(dst, group)| {
+                        *dst = project(group.id(), &group.inputs().collect::<Vec<_>>());
+                    });
+                for (group, output) in batch.iter().zip(outputs) {
+                    group.visit(&output?, &mut visit)?;
+                }
+                Ok(())
+            })
+        },
+    )
+}
+
+type VisitRow<'a> = dyn FnMut(usize, f32, &[f32]) -> Result<()> + 'a;
+
+fn try_reduce_groups<I: ExactSizeIterator<Item = (usize, f32)>>(
+    input: &[f32],
+    k: usize,
+    routes: impl ExactSizeIterator<Item = Result<I>>,
+    tile: usize,
+    workspace: usize,
+    run: impl FnOnce(&[Route], usize, usize, &mut VisitRow<'_>) -> Result<()>,
+) -> Result<Option<Vec<f32>>> {
     let tokens = routes.len();
     let tile = tokens.min(tile);
     let (width, slots) = batch_shape(input, tokens, k, tile)?;
@@ -369,44 +455,36 @@ pub fn try_grouped_experts_tiled<I: ExactSizeIterator<Item = (usize, f32)>>(
         .map_err(|_| Error::Limit("ranked expert rows".into()))?;
     waiting.resize(pending * width, 0.);
     let mut result = vec![0.; input.len()];
-    project_groups(
-        input,
-        k,
-        width,
-        tile,
-        &dispatch,
-        project,
-        |slot, weight, row| {
-            let (token, rank) = (slot / k, slot % k);
-            if rank != next[token] {
-                let block = free
-                    .pop()
-                    .ok_or_else(|| Error::State("expert pending row bound".into()))?;
-                saved[slot] = block;
-                for (dst, &x) in waiting[block * width..][..width].iter_mut().zip(row) {
-                    *dst = x * weight;
-                }
-                return Ok(());
+    run(&dispatch, width, tile, &mut |slot, weight, row| {
+        let (token, rank) = (slot / k, slot % k);
+        if rank != next[token] {
+            let block = free
+                .pop()
+                .ok_or_else(|| Error::State("expert pending row bound".into()))?;
+            saved[slot] = block;
+            for (dst, &x) in waiting[block * width..][..width].iter_mut().zip(row) {
+                *dst = x * weight;
             }
-            let dst = &mut result[token * width..][..width];
-            for (sum, &x) in dst.iter_mut().zip(row) {
-                *sum += x * weight;
+            return Ok(());
+        }
+        let dst = &mut result[token * width..][..width];
+        for (sum, &x) in dst.iter_mut().zip(row) {
+            *sum += x * weight;
+        }
+        next[token] += 1;
+        while next[token] < k {
+            let block = saved[token * k + next[token]];
+            if block == usize::MAX {
+                break;
             }
+            for (sum, &x) in dst.iter_mut().zip(&waiting[block * width..][..width]) {
+                *sum += x;
+            }
+            free.push(block);
             next[token] += 1;
-            while next[token] < k {
-                let block = saved[token * k + next[token]];
-                if block == usize::MAX {
-                    break;
-                }
-                for (sum, &x) in dst.iter_mut().zip(&waiting[block * width..][..width]) {
-                    *sum += x;
-                }
-                free.push(block);
-                next[token] += 1;
-            }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     if !zerogravity_core::numerics::all_finite_f32(&result) {
         return Err(Error::Malformed("nonfinite expert reduction".into()));
     }
@@ -483,6 +561,36 @@ mod tests {
         .unwrap();
         assert_eq!(result[..64], [4.; 64]);
         assert_eq!(result[64..], [0.; 64]);
+    }
+
+    #[test]
+    fn parallel_batches_retire_in_rank_order_across_full_and_sparse_experts() {
+        let input = [1., 2., 3., 4., 5., 6.];
+        let routes =
+            || (0..input.len()).map(|i| Ok([(3, 1.), (i % 3, -1.), (4 + i, 0.5)].into_iter()));
+        let project = |id, rows: &[&[f32]]| {
+            assert_eq!(
+                rows.len(),
+                match id {
+                    0..3 => 2,
+                    3 => input.len(),
+                    _ => 1,
+                }
+            );
+            Ok(rows
+                .iter()
+                .map(|row| if id < 4 { 1e10 } else { row[0] })
+                .collect())
+        };
+        let result = try_parallel_experts(&input, 3, routes(), usize::MAX, project)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, input.map(|x| x * 0.5));
+        assert!(
+            try_parallel_experts(&input, 3, routes(), 0, |_, _| unreachable!())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

@@ -61,6 +61,7 @@ struct Model {
     vocabulary_size: u64,
     backend: GpuBackend,
     cohort_width: usize,
+    prompt_rows: usize,
     max_token_bytes: usize,
     readers: Arc<AtomicUsize>,
     _metadata: Arc<zerogravity_engine::router::pending::ServingCharge>,
@@ -151,7 +152,18 @@ struct State {
     device_token: Option<ResidentToken>,
 }
 type Row = Active<NativeText>;
+// A competing session must still get its original bounded turn.
+fn prompt_limit(backend: GpuBackend, active: usize) -> usize {
+    if backend == GpuBackend::Hip && active == 1 {
+        128
+    } else {
+        32
+    }
+}
+
 fn policy(backend: GpuBackend, active: usize, cohort_width: usize) -> WorkPolicy {
+    let prefill_quantum = prompt_limit(backend, active);
+    let max_tokens = prefill_quantum.max(64);
     WorkPolicy::Waves(WavePolicy {
         initial_fill: None,
         max_members: if cohort_width != 0 {
@@ -159,13 +171,13 @@ fn policy(backend: GpuBackend, active: usize, cohort_width: usize) -> WorkPolicy
         } else {
             active
         },
-        max_tokens: 64,
+        max_tokens,
         max_scratch: 256 * 1024 * 1024,
         fairness: Fairness {
-            round_tokens: 64 + active,
+            round_tokens: max_tokens + active,
             prefill_age_rounds: 2,
         },
-        prefill_quantum: 32,
+        prefill_quantum,
         unequal_prefill: false,
         unequal_decode: cohort_width != 0,
         cohort_width,
@@ -245,7 +257,7 @@ impl Executor for NativeText {
     fn prefill(model: &Self::Model) -> Prefill {
         Prefill::Chunks(match (model.backend, model.cohort_width) {
             (GpuBackend::Cuda, 2 | 4 | 8) => 4,
-            _ => 32,
+            _ => model.prompt_rows,
         })
     }
     fn group(model: &Self::Model) -> usize {

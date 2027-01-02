@@ -1276,16 +1276,16 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             assert_eq!(widths.prefix(32), 32);
             if capacity == 512 && short.is_none() {
                 // The full-width probe must not pass on two narrower tiles.
-                assert_eq!(tile_limit, 32);
+                assert_eq!(tile_limit, MAX_FLIGHT_ROWS);
             }
             let extra = workspace.program.budget().owned_bytes()? - base.owned_bytes()?;
             assert!(extra > 0);
-            if tile_limit == 32 {
+            if tile_limit >= 32 {
                 let plan = workspace.program.shared_plan();
                 let select = |limit| Layout::packed(model.service.client(), &plan, &base, limit);
-                assert_eq!(select(extra)?.unwrap().widths().maximum, 32);
+                assert_eq!(select(extra)?.unwrap().widths().maximum, tile_limit);
                 let fallback = select(extra - 1)?.expect("smaller packed tile");
-                assert!(matches!(fallback.widths().maximum, 8 | 16));
+                assert!(fallback.widths().maximum < tile_limit);
                 let charged = prefill::budget(base.clone(), Some(&fallback))?;
                 assert!(charged.owned_bytes()? - base.owned_bytes()? < extra);
             }
@@ -1294,7 +1294,7 @@ fn hip_gguf_state(capacity: usize, cache: Option<(std::path::PathBuf, String)>) 
             let count = if short.as_deref() == Some(std::ffi::OsStr::new("tail")) {
                 24
             } else {
-                32
+                tile_limit.max(32)
             };
             let tokens: Vec<_> = (0..count).map(|i| (37 * i + 23) as u32).collect();
             let before = session.snapshot();

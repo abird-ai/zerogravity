@@ -2,7 +2,7 @@
 use super::{
     ActivationEncoding, Error, MAX_MATRIX_ROWS, MatVecRegion, ProjectionContract,
     QuantizedActivation, Result, activation_encoding,
-    batch::{BatchInputs, compatible},
+    batch::{BatchInputs, StripeBudget, compatible},
     checked_row_bytes, project_into, source_reference_projection,
 };
 use crate::ops::GgmlBatch;
@@ -155,28 +155,24 @@ impl<'a> GgufInput<'a> {
                 )?;
                 Ok(result)
             }
-            InputRows::Prompt(tile, reduction)
-                if tile.row_count()
-                    > super::projection_batch_rows(projection.columns().max(projection.rows())) =>
-            {
-                tile.project_windows::<true>(
-                    source,
-                    projection,
-                    *reduction,
-                    first,
-                    super::STRIPE_ROWS,
-                    cancelled,
-                )
-            }
-            InputRows::Many(tile, reduction) | InputRows::Prompt(tile, reduction) => tile
-                .project_windows::<false>(
-                    source,
-                    projection,
-                    *reduction,
-                    first,
-                    super::STRIPE_ROWS,
-                    cancelled,
-                ),
+            // The prompt caller admitted a striped reader even when this
+            // particular expert fits a single tile. Do not demote short groups.
+            InputRows::Prompt(tile, reduction) => tile.project_windows::<true>(
+                source,
+                projection,
+                *reduction,
+                first,
+                StripeBudget::Tile,
+                cancelled,
+            ),
+            InputRows::Many(tile, reduction) => tile.project_windows::<false>(
+                source,
+                projection,
+                *reduction,
+                first,
+                StripeBudget::Tile,
+                cancelled,
+            ),
         }
     }
 
@@ -225,7 +221,7 @@ impl BatchInputs<'_> {
         projection: &VerifiedProjection,
         reduction: GgmlBatch,
         first: usize,
-        limit: usize,
+        budget: StripeBudget,
         cancelled: &AtomicBool,
     ) -> Result<Vec<f32>> {
         let encoding = validate(source, projection, cancelled)?;
@@ -233,7 +229,13 @@ impl BatchInputs<'_> {
         let width = projection.columns();
         let tensor = projection.tensor();
         let reduction = reduction.projection(tensor.kind, count, tensor.shape.len() == 3);
-        let batch = self.prepare::<PROMPT>(encoding, width, count, first)?;
+        // A serial multi-tile visitor admits only one temporary transpose.
+        // Prompt readers own one per tile, prepared lazily on the same pool.
+        let inputs = self.row_count().saturating_sub(first);
+        let rows = budget.reader_rows(width.max(count), inputs, PROMPT);
+        let readers = (PROMPT && (inputs <= rows || matches!(budget, StripeBudget::Prompt(_))))
+            .then_some((tensor.kind, reduction, rows));
+        let batch = self.prepare::<PROMPT>(encoding, width, count, first, readers)?;
         let mut result = vec![0.; batch.inputs.len() * count];
         visit_windows(
             source,
@@ -247,7 +249,7 @@ impl BatchInputs<'_> {
                     scale,
                     &mut result[start..],
                     reduction,
-                    limit,
+                    budget,
                     cancelled,
                 )
             },

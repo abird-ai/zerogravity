@@ -203,6 +203,7 @@ impl HipWindowProjector {
                     output.len(),
                     cancelled,
                     |[rows, weights, shared, gate, tables], output| Operation::RankedSum {
+                        order: &[],
                         width,
                         ranks,
                         rows,
@@ -488,29 +489,28 @@ impl HipWindowProjector {
             bytes: bytes as u64,
         };
         let values = block_on(self.with_slot(&[request], bytes, Some(cancelled), async {
-            let mut init = self.initialize(0, &host)?;
-            let reads = inputs
+            let mut turn = self.turn(0, &host);
+            let mut accesses = inputs
                 .into_iter()
                 .map(|x| match x {
-                    Operand::Window(bytes) => init.upload_bytes(bytes, BufferRole::Scratch),
-                    Operand::Resident(pages, row) => Ok(pages.packed(row)?.1.clone()),
+                    Operand::Window(bytes) => Ok((
+                        turn.upload_bytes(bytes, BufferRole::Scratch)?,
+                        DeviceAccess::Write,
+                    )),
+                    Operand::Resident(pages, row) => {
+                        Ok((pages.packed(row)?.1.clone(), DeviceAccess::Read))
+                    }
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let output = init.allocate_empty(4 * n, BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
-            self.settle(init, reads.iter().chain([&output, &status]))
-                .await?;
+            let output = turn.allocate_empty(4 * n, BufferRole::Scratch)?;
+            let status = turn.upload_zeroed(4, BufferRole::Scratch)?;
             active(cancelled)?;
             let back = [output.readback(0, output.bytes())?, status.readback(0, 4)?];
-            let handles: [Handle; N] = std::array::from_fn(|i| reads[i].handle());
-            let accesses = reads
-                .into_iter()
-                .map(|x| (x, DeviceAccess::Read))
-                .chain([
-                    (output.clone(), DeviceAccess::Write),
-                    (status.clone(), DeviceAccess::Write),
-                ])
-                .collect::<Vec<_>>();
+            let handles: [Handle; N] = std::array::from_fn(|i| accesses[i].0.handle());
+            accesses.extend([
+                (output.clone(), DeviceAccess::Write),
+                (status.clone(), DeviceAccess::Write),
+            ]);
             let out = output.handle();
             let operation = lower(handles.each_ref(), &out);
             let integer = matches!(operation, Operation::Ngram { .. });
@@ -518,7 +518,7 @@ impl HipWindowProjector {
             // on one armed flight. The operation verifies exact handle extents.
             let flight = unsafe {
                 operation.enqueue_with(self.service.client(), n, &status.handle(), || {
-                    self.arm(0, &accesses, &host)
+                    turn.arm(&accesses)
                 })?
             };
             if integer {

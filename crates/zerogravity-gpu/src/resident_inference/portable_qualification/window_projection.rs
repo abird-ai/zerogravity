@@ -834,7 +834,7 @@ fn expert_swiglu(
     wide: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    use zerogravity_artifacts::source_weights::WindowSwiGlu;
+    use zerogravity_artifacts::source_weights::{WindowRankedSum, WindowSwiGlu};
     use zerogravity_core::accelerator::program::MatrixAxes;
 
     let source = projector.source();
@@ -944,6 +944,56 @@ fn expert_swiglu(
                         .try_swiglu_batch(&jobs, cancel)?
                         .expect("routed batch");
                     exact_words(&single, &grouped[0], "selected packed plane")?;
+                    // Reverse the producer order, including two different
+                    // expert planes. No rank plane is uploaded for reduction.
+                    let width = down.rows();
+                    let _reduce = source.reserve_workspace(4 * size_of_val(last))?;
+                    let pair = [jobs[0], chain(&input[..width])];
+                    let sum = WindowRankedSum {
+                        width,
+                        ranks: 2,
+                        order: &[1, 0],
+                        weights: &[0.75, 0.25],
+                        shared: last,
+                        gate: &[0.375],
+                    };
+                    let mut expected = vec![f32::NAN; width];
+                    let ranked = [&actual[..width], &single].concat();
+                    projector.transform(
+                        WindowTransform::RankedSum {
+                            width,
+                            ranks: 2,
+                            rows: &ranked,
+                            weights: sum.weights,
+                            shared: sum.shared,
+                            gate: sum.gate,
+                            output: &mut expected,
+                        },
+                        cancel,
+                    )?;
+                    let before = projector.uploaded_bytes();
+                    assert!(matches!(
+                        projector.try_swiglu_ranked(
+                            &pair,
+                            WindowRankedSum {
+                                order: &[0, 0],
+                                ..sum
+                            },
+                            cancel
+                        ),
+                        Err(Error::Malformed(_))
+                    ));
+                    let reduced = projector
+                        .try_swiglu_ranked(&pair, sum, cancel)?
+                        .expect("resident expert reduction");
+                    exact_words(&expected, &reduced, "ranked expert reduction")?;
+                    assert_eq!(
+                        projector.uploaded_bytes() - before,
+                        (3 * size_of_val(last)
+                            + 16
+                            + size_of_val(&crate::source_transcendentals::TABLES))
+                            as u64
+                    );
                     assert_eq!(grouped.len(), jobs.len());
                     for rows in &grouped[1..] {
                         exact_words(&actual, rows, "selected packed rows")?;
@@ -961,6 +1011,17 @@ fn expert_swiglu(
             let project = |p| projector.project_gguf(p, input, cancel);
             let gates = project(&gate)?;
             if label == "shared" {
+                // Cross a dense input panel with a partial last panel. Compare
+                // every lane to the same real rows on the narrow path.
+                let _panel =
+                    source.reserve_workspace(9 * (size_of_val(input) + size_of_val(&gates[..])))?;
+                let mut panel = input.repeat(9);
+                panel.truncate(panel.len() - gate.columns());
+                let values = projector.project_gguf(&gate, &panel, cancel)?;
+                assert_eq!(values.len(), (9 * n - 1) * gate.rows());
+                for chunk in values.chunks(gates.len()) {
+                    exact_words(&gates[..chunk.len()], chunk, "dense gate panel")?;
+                }
                 // Only the last row exceeds the interval. Refuse the flight
                 // without poisoning the next submission.
                 let last = &gates[gates.len() - gate.rows()..];

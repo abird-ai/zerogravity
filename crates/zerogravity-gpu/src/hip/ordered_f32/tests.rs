@@ -338,7 +338,7 @@ fn hip_ordered_f32_rows() -> Result<()> {
         -20.000002,
     ]);
     // Independent groups, including a partial wave and the largest native row.
-    for width in [129, 4096] {
+    for width in [129, 4096, 5120, 8192] {
         let input = &x[..2 * width];
         let gamma = &x[17..17 + width];
         let expected =

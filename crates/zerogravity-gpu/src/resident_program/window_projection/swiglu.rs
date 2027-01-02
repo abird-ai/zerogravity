@@ -1,6 +1,7 @@
 //! Independent SwiGLU chains, one full tile per matrix and one physical flight.
 use super::tile::{Plan, Upload, Validation};
 use super::*;
+use crate::resident_leases::ResidentLease;
 use crate::{
     hip::ordered_f32::Operation, resident_program::checked_sum, source_transcendentals::TABLES,
 };
@@ -128,6 +129,49 @@ impl<'a> Planned<'a> {
     }
 }
 
+/// The reduction consumes the concatenated down outputs on the same stream.
+/// Only its terminal value and the common sticky word need a readback.
+struct Reduction<'a> {
+    sum: WindowRankedSum<'a>,
+    rows: ResidentLease,
+    weights: ResidentLease,
+    shared: ResidentLease,
+    gate: ResidentLease,
+    output: ResidentLease,
+}
+
+impl<'a> Reduction<'a> {
+    fn bind(
+        sum: WindowRankedSum<'a>,
+        turn: &mut physical::Turn<'_>,
+        accesses: &mut Vec<(ResidentLease, DeviceAccess)>,
+    ) -> Result<Self> {
+        use BufferRole::Scratch;
+        let mut upload = |values| {
+            let lease = turn.upload_bytes(f32::as_bytes(values), Scratch)?;
+            accesses.push((lease.clone(), DeviceAccess::Write));
+            Ok::<_, Error>(lease)
+        };
+        let weights = upload(sum.weights)?;
+        let shared = upload(sum.shared)?;
+        let gate = upload(sum.gate)?;
+        let rows = turn.allocate_empty(size_of_val(sum.shared) * sum.ranks, Scratch)?;
+        let output = turn.allocate_empty(size_of_val(sum.shared), Scratch)?;
+        accesses.extend([
+            (rows.clone(), DeviceAccess::Write),
+            (output.clone(), DeviceAccess::Write),
+        ]);
+        Ok(Self {
+            sum,
+            rows,
+            weights,
+            shared,
+            gate,
+            output,
+        })
+    }
+}
+
 fn fits_chain(
     gate: Matrix<'_>,
     up: Option<Matrix<'_>>,
@@ -211,6 +255,7 @@ impl HipWindowProjector {
     pub(super) fn swiglu_chains(
         &self,
         jobs: &[WindowSwiGlu<'_>],
+        sum: Option<WindowRankedSum<'_>>,
         cancelled: &AtomicBool,
     ) -> Result<Option<Vec<Vec<f32>>>> {
         active(cancelled)?;
@@ -228,31 +273,73 @@ impl HipWindowProjector {
         let matrices = || chains.iter().flat_map(Planned::matrices);
         let weights = checked_sum(matrices().map(|(_, p)| p.weights))?;
         // Only single chains can hold streamed visitors around the flight.
-        if chains.len() > 1 && weights != 0 {
+        if (chains.len() > 1 || sum.is_some()) && weights != 0 {
             return Ok(None);
         }
-        let tables = self
-            .source
-            .gguf_architecture()
-            .is_none()
+        let down_bytes = checked_sum(chains.iter().map(|c| 4 * c.down.0.rows * c.inputs()))?;
+        let (side_bytes, result_bytes) = if let Some(s) = sum {
+            let slots = s.order.len();
+            if slots > MAX_INPUT_ROWS {
+                return Ok(None);
+            }
+            let mut seen = [false; MAX_INPUT_ROWS];
+            if slots == 0
+                || s.ranks == 0
+                || s.width == 0
+                || s.gate.len().checked_mul(s.ranks) != Some(slots)
+                || s.gate.len().checked_mul(s.width) != Some(s.shared.len())
+                || s.weights.len() != slots
+                || chains.iter().any(|c| c.down.0.rows != s.width)
+                || checked_sum(chains.iter().map(Planned::inputs))? != slots
+                || s.order
+                    .iter()
+                    .any(|&i| i >= slots || std::mem::replace(&mut seen[i], true))
+                || [s.weights, s.shared, s.gate]
+                    .into_iter()
+                    .any(|v| !zerogravity_core::numerics::all_finite_f32(v))
+            {
+                return Err(Error::Malformed(
+                    "HIP ranked SwiGLU geometry or permutation".into(),
+                ));
+            }
+            (
+                checked_sum([
+                    size_of_val(s.weights),
+                    size_of_val(s.shared),
+                    size_of_val(s.gate),
+                ])?,
+                size_of_val(s.shared),
+            )
+        } else {
+            (0, down_bytes)
+        };
+        let tables = (sum.is_some() || self.source.gguf_architecture().is_none())
             .then(|| f64::as_bytes(&TABLES));
         let table_bytes = tables.map_or(0, <[u8]>::len);
         let inputs = checked_sum(
             chains
                 .iter()
                 .map(|c| size_of_val(c.input.as_ref()))
-                .chain([table_bytes]),
+                .chain([table_bytes, side_bytes]),
         )?;
         // One activation per chain and one shared sticky word. No host gate/up.
         let scratch = checked_sum(
-            matrices()
-                .map(|(_, p)| p.scratch)
-                .chain(chains.iter().map(|c| 4 * c.elements))
-                .chain([inputs, 4]),
+            chains
+                .iter()
+                .flat_map(|c| {
+                    [
+                        c.gate.1.scratch,
+                        c.up.map_or(0, |(_, u)| u.scratch_after(c.gate.1)),
+                        c.down.1.scratch,
+                        4 * c.elements,
+                    ]
+                })
+                .chain([inputs, 4, if sum.is_some() { result_bytes } else { 0 }]),
         )?;
         let fresh = checked_sum([weights, scratch])?;
         let page = self.service.client().properties().memory.max_page_size;
-        if (chains.len() > 1 && fresh > Self::TURN_BYTES)
+        if ((chains.len() > 1 || sum.is_some()) && fresh > Self::TURN_BYTES)
+            || (sum.is_some() && fresh as u64 > page)
             || fresh > self.service.remaining_capacity()?
             || chains
                 .iter()
@@ -260,12 +347,12 @@ impl HipWindowProjector {
         {
             return Ok(None);
         }
-        let transfer = checked_sum(
-            matrices()
-                .map(|(_, p)| p.transfer)
-                .chain(chains.iter().map(|c| 4 * c.down.0.rows * c.inputs()))
-                .chain([inputs, 8]),
-        )?;
+        let transfer =
+            checked_sum(
+                matrices()
+                    .map(|(_, p)| p.transfer)
+                    .chain([inputs, result_bytes, 8]),
+            )?;
         let source = &self.source;
         // Hold the uncached window bound through transfer admission only.
         // The nested visitors charge actual windows; no retry once reads begin.
@@ -286,7 +373,7 @@ impl HipWindowProjector {
                 weights,
                 scratch,
                 cancelled,
-                self.swiglu_flight(dots, tables, &host, cancelled),
+                self.swiglu_flight(dots, tables, sum, &host, cancelled),
             ))
         };
         let results = if weights == 0 {
@@ -351,6 +438,17 @@ impl HipWindowProjector {
                 }
             })?
         };
+        if sum.is_some() {
+            active(cancelled)?;
+            return Ok(Some(vec![
+                results[0]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&word| f32::from_le_bytes(word))
+                    .collect(),
+            ]));
+        }
         let mut outputs = Vec::with_capacity(chains.len());
         for values in results {
             let mut rest = &values[..];
@@ -383,38 +481,54 @@ impl HipWindowProjector {
         &self,
         chains: &[Chain<'_, Upload<'_>>],
         tables: Option<&[u8]>,
+        sum: Option<WindowRankedSum<'_>>,
         host: &Arc<WindowWorkspace>,
         cancelled: &AtomicBool,
     ) -> Result<Vec<Bytes>> {
         use BufferRole::Scratch;
-        use DeviceAccess::{Read, Write};
+        use DeviceAccess::Write;
         let client = self.service.client();
-        let mut init = self.initialize(0, host)?;
-        let status = init.upload_zeroed(4, Scratch)?;
+        let mut turn = self.turn(0, host);
+        let status = turn.upload_zeroed(4, Scratch)?;
         let mut accesses = vec![(status.clone(), Write)];
         let tables = if let Some(bytes) = tables {
-            let table = init.upload_bytes(bytes, Scratch)?;
+            let table = turn.upload_bytes(bytes, Scratch)?;
             let handle = table.handle();
-            accesses.push((table, Read));
+            accesses.push((table, Write));
             Some(handle)
         } else {
             None
         };
+        let reduction = sum
+            .map(|s| Reduction::bind(s, &mut turn, &mut accesses))
+            .transpose()?;
+        let vector = self.source.gguf_architecture().is_some();
+        let mut offset = 0;
         let mut bound = Vec::with_capacity(chains.len());
         for dots in chains {
-            let input = init.upload_bytes(f32::as_bytes(&dots.input), Scratch)?;
-            let gate = dots.gate.bind(&mut init, &mut accesses, &input)?;
+            let input = turn.upload_bytes(f32::as_bytes(&dots.input), Scratch)?;
+            let gate = dots.gate.bind(&mut turn, &mut accesses, &input)?;
             let up = dots
                 .up
                 .as_ref()
-                .map(|u| u.bind(&mut init, &mut accesses, &input))
+                .map(|u| u.bind_sibling(&mut turn, &mut accesses, &gate))
                 .transpose()?;
-            let activated = init.allocate_empty(4 * dots.elements, Scratch)?;
-            let down = dots.down.bind(&mut init, &mut accesses, &activated)?;
+            let activated = turn.allocate_empty(4 * dots.elements, Scratch)?;
+            let down = if let Some(r) = &reduction {
+                let dot =
+                    dots.down
+                        .bind_into(&mut turn, &mut accesses, &activated, &r.rows, offset)?;
+                offset += dots.down.output_bytes();
+                dot
+            } else {
+                dots.down.bind(&mut turn, &mut accesses, &activated)?
+            };
             bound.push((gate, up, activated.handle(), down));
-            accesses.extend([(input, Read), (activated, Write)]);
+            accesses.extend([(input, Write), (activated, Write)]);
         }
-        self.settle(init, accesses.iter().map(|(l, _)| l)).await?;
+        if reduction.as_ref().is_some_and(|r| r.rows.bytes() != offset) {
+            return Err(Error::State("incomplete ranked output bindings".into()));
+        }
         active(cancelled)?;
         // Siblings and experts can borrow views into one immutable page. Check
         // original lease identity before submitting each shared read once.
@@ -432,11 +546,13 @@ impl HipWindowProjector {
         let flags = status.handle();
         let mut launches = Vec::with_capacity(chains.len());
         for (dots, (gate, up, out, down)) in chains.iter().zip(&bound) {
-            back.push(down.output.readback(0, down.output.bytes())?);
-            outputs.push(down.output.clone());
+            if reduction.is_none() {
+                back.push(down.output.readback(0, down.output.bytes())?);
+                outputs.push(down.output.clone());
+            }
             let g = gate.output.handle();
             let u = up.as_ref().map(|u| u.output.handle());
-            let op = match (u.as_ref(), tables.as_ref()) {
+            let op = match (u.as_ref(), tables.as_ref().filter(|_| !vector)) {
                 (None, tables) => Operation::MergedSilu {
                     width: dots.width,
                     input: &g,
@@ -460,15 +576,42 @@ impl HipWindowProjector {
                 .as_ref()
                 .map(|u| u.prepare(client, Validation::Intermediate(&flags)))
                 .transpose()?;
-            let down_dot = down.prepare(client, Validation::Final(&flags))?;
+            let validation = if reduction.is_some() {
+                Validation::Intermediate(&flags)
+            } else {
+                Validation::Final(&flags)
+            };
+            let down_dot = down.prepare(client, validation)?;
             // SAFETY: each original lease is held once in the flight. The
             // stream orders producers, certificates and the consuming dot.
             let activate = unsafe { op.prepare(client, dots.elements, &flags) }?;
             launches.push((gate_dot, up_dot, activate, down_dot));
         }
+        let reduce = if let Some(r) = &reduction {
+            back.push(r.output.readback(0, r.output.bytes())?);
+            outputs.push(r.output.clone());
+            // SAFETY: one original write spans the disjoint down views. Their
+            // certified launches precede this read in the same armed flight.
+            Some(unsafe {
+                Operation::RankedSum {
+                    order: r.sum.order,
+                    width: r.sum.width,
+                    ranks: r.sum.ranks,
+                    rows: &r.rows.handle(),
+                    weights: &r.weights.handle(),
+                    shared: &r.shared.handle(),
+                    gate: &r.gate.handle(),
+                    tables: tables.as_ref().expect("ranked sigmoid tables"),
+                    output: &r.output.handle(),
+                }
+                .prepare(client, r.sum.shared.len(), &flags)?
+            })
+        } else {
+            None
+        };
         back.push(status.readback(0, 4)?);
         active(cancelled)?;
-        let flight = self.arm(0, &accesses, host)?;
+        let flight = turn.arm(&accesses)?;
         for (gate, up, activate, down) in launches {
             gate()?;
             if let Some(up) = up {
@@ -485,9 +628,9 @@ impl HipWindowProjector {
         if self.cancel_swiglu.swap(false, Ordering::AcqRel) {
             cancelled.store(true, Ordering::Release);
         }
-        let results =
-            physical::finish_activated(flight, &outputs, &back, cancelled, tables.is_none())
-                .await?;
-        Ok(results)
+        if let Some(reduce) = reduce {
+            reduce();
+        }
+        physical::finish_activated(flight, &outputs, &back, cancelled, vector).await
     }
 }

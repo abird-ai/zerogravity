@@ -130,23 +130,22 @@ impl HipWindowProjector {
             bytes: scratch as u64,
         };
         let read = block_on(self.with_slot(&[request], scratch, Some(cancelled), async {
-            let mut init = self.initialize(0, &host)?;
-            let input = init.upload_bytes(f32::as_bytes(values), BufferRole::Scratch)?;
-            let tables = init.upload_bytes(table, BufferRole::Scratch)?;
-            let phase = init.allocate_empty(phase_bytes, BufferRole::Scratch)?;
-            let trig = init.allocate_empty(trig_bytes, BufferRole::Scratch)?;
-            let output = init.allocate_empty(value_bytes, BufferRole::Scratch)?;
-            let status = init.upload_zeroed(4, BufferRole::Scratch)?;
+            let mut turn = self.turn(0, &host);
+            let input = turn.upload_bytes(f32::as_bytes(values), BufferRole::Scratch)?;
+            let tables = turn.upload_bytes(table, BufferRole::Scratch)?;
+            let phase = turn.allocate_empty(phase_bytes, BufferRole::Scratch)?;
+            let trig = turn.allocate_empty(trig_bytes, BufferRole::Scratch)?;
+            let output = turn.allocate_empty(value_bytes, BufferRole::Scratch)?;
+            let status = turn.upload_zeroed(4, BufferRole::Scratch)?;
             let leases = [&input, &tables, &phase, &trig, &output, &status];
-            self.settle(init, leases.into_iter()).await?;
             active(cancelled)?;
             if !self.service.pairwise_disjoint_iter(leases.into_iter())? {
                 return Err(Error::State("overlapping HIP rotary leases".into()));
             }
             let back = [output.readback(0, value_bytes)?, status.readback(0, 4)?];
             let accesses = [
-                (input, DeviceAccess::Read),
-                (tables, DeviceAccess::Read),
+                (input, DeviceAccess::Write),
+                (tables, DeviceAccess::Write),
                 (phase, DeviceAccess::Write),
                 (trig, DeviceAccess::Write),
                 (output.clone(), DeviceAccess::Write),
@@ -177,7 +176,7 @@ impl HipWindowProjector {
             let flight = unsafe {
                 op.enqueue_with(client, n, &status, || {
                     active(cancelled)?;
-                    let flight = self.arm(0, &accesses, &host)?;
+                    let flight = turn.arm(&accesses)?;
                     angles(
                         client,
                         positions,

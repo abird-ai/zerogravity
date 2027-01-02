@@ -111,17 +111,20 @@ impl TextSource {
         if span == 0 {
             return Err(Error::Limit("Qwen4 projection tile width".into()));
         }
-        let wide = if grouped && self.source().gguf_architecture().is_some() {
+        let striped = grouped && self.source().gguf_architecture().is_some();
+        let wide = if striped {
             limit
         } else {
             // Bound the largest resident row plane as well as the row count.
             limit.min(resident).min((2 << 20) / width)
         };
         if wide > span {
-            match self.wide_prompt(wide, width) {
-                Ok((tiles, scratch)) => return Ok((tiles, Some(scratch))),
-                Err(Error::Resource(_) | Error::Limit(_)) => {}
-                Err(e) => return Err(e),
+            for parallel in [true, false].into_iter().filter(|p| !*p || striped) {
+                match self.wide_prompt(wide, width, parallel) {
+                    Ok((tiles, scratch)) => return Ok((tiles, Some(scratch))),
+                    Err(Error::Resource(_) | Error::Limit(_)) => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         // At most 12 live planes (residual, mixer or trunk, packs and
@@ -133,18 +136,34 @@ impl TextSource {
         // fits its result, live ranked rows and metadata into the remainder.
         let tiles = PromptTiles {
             projection: span,
+            parallel_experts: false,
             expert_workspace: bytes - span * 4 * 6 * expert_width as usize,
         };
-        Ok((tiles, Some(self.source().reserve_workspace(bytes)?)))
+        // As in wide_prompt, admit a striped activation copy outside the
+        // ranked backlog even when a routed group fits a single reader tile.
+        let stripe = if striped { span * width * 4 } else { 0 };
+        Ok((
+            tiles,
+            Some(self.source().reserve_workspace(bytes + stripe)?),
+        ))
     }
 
-    fn wide_prompt(&self, rows: usize, width: usize) -> Result<(PromptTiles, WindowWorkspace)> {
+    fn wide_prompt(
+        &self,
+        rows: usize,
+        width: usize,
+        parallel: bool,
+    ) -> Result<(PromptTiles, WindowWorkspace)> {
         let source = self.source();
         let c = self.config();
-        let tiles = PromptTiles::wide(c, rows)?;
-        // Same live planes, including the router input pack while a selected
-        // expert runs. Only one reader stripe makes an extra packed copy.
-        let readers = rows.min(projection_batch_rows(1));
+        let mut tiles = PromptTiles::wide(c, rows)?;
+        tiles.parallel_experts = parallel;
+        // Concurrent reader stripes share one aggregate tile of selected rows.
+        let readers = if parallel {
+            rows
+        } else {
+            rows.min(projection_batch_rows(1))
+        };
         let planes = (12 * rows + readers) as u128 * width as u128 * 4;
         let bytes = extent(planes + tiles.expert_workspace as u128)?;
         let scratch = source.reserve_backend_workspace(bytes)?;
@@ -158,7 +177,12 @@ impl TextSource {
         let _gather = source.reserve_backend_workspace(extent(gather)?)?;
         let tile = source.projection_tile_bytes();
         let window = tile.max(4 * width).max(source.staging_chunk_bytes() + row);
-        source.reserve_window_staging([window, tile])?;
+        let readers = if parallel {
+            zerogravity_cpu::ops::PARALLEL_EXPERTS
+        } else {
+            1
+        };
+        source.reserve_window_staging(std::iter::repeat_n([window, tile], readers).flatten())?;
         Ok((tiles, scratch))
     }
 

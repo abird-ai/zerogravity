@@ -769,56 +769,78 @@ impl ExtentSource {
         admission: &TransferAdmission,
     ) -> Result<()> {
         const MIN_WORK_BYTES: usize = 1024 * 1024;
-        const STACK_BYTES: usize = 1024 * 1024;
-        if bytes.len() < 2 * MIN_WORK_BYTES || ranges.len() < 2 {
-            return self.verify_ranges(bytes, ranges);
-        }
-        let mut width = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(MAX_AUTH_WORKERS)
-            .min(ranges.len())
-            .min(bytes.len() / MIN_WORK_BYTES);
-        let stack = loop {
-            if width <= 1 {
-                return self.verify_ranges(bytes, ranges);
-            }
-            match admission.arbiter.admit(
-                &admission.resource,
-                admission.owner.clone(),
-                &[AllocationRequest {
-                    kind: AllocationClass::Scratch,
-                    bytes: ((width - 1) * STACK_BYTES) as u64,
-                }],
-            ) {
-                Err(Error::Resource(_)) => width -= 1,
-                result => break result?,
-            }
-        };
-        let result = std::thread::scope(|scope| -> Result<()> {
-            let boundary = |worker| ranges.len() * worker / width;
-            let mut tasks = Vec::with_capacity(width - 1);
-            for worker in 1..width {
-                let group = &ranges[boundary(worker)..boundary(worker + 1)];
-                tasks.push(
-                    std::thread::Builder::new()
-                        .stack_size(STACK_BYTES)
-                        .spawn_scoped(scope, move || self.verify_ranges(bytes, group))?,
-                );
-            }
-            let mut result = self.verify_ranges(bytes, &ranges[..boundary(1)]);
-            for task in tasks {
-                let checked = task.join().unwrap_or_else(|_| {
-                    Err(Error::State(
-                        "source extent verification worker panicked".into(),
-                    ))
-                });
-                result = result.and(checked);
-            }
-            result
-        });
-        drop(stack);
-        result
+        let limit = ranges.len().min(bytes.len() / MIN_WORK_BYTES);
+        source_workers(
+            admission,
+            limit,
+            0,
+            |_| Ok(()),
+            |worker, width| {
+                let boundary = |i| ranges.len() * i / width;
+                self.verify_ranges(bytes, &ranges[boundary(worker)..boundary(worker + 1)])
+            },
+        )
     }
+}
+
+/// Split independent authenticated reads or digests. The caller owns lane
+/// zero. Admit extra stacks and private buffers before probing live windows;
+/// actual staging leases still belong to the individual reads.
+pub(crate) fn source_workers(
+    admission: &TransferAdmission,
+    limit: usize,
+    scratch: usize,
+    probe: impl Fn(usize) -> Result<()>,
+    work: impl Fn(usize, usize) -> Result<()> + Sync,
+) -> Result<()> {
+    const STACK_BYTES: usize = 1024 * 1024;
+    if limit < 2 {
+        return work(0, 1);
+    }
+    let mut width = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_AUTH_WORKERS)
+        .min(limit);
+    let _lease = loop {
+        if width == 1 {
+            return work(0, 1);
+        }
+        let bytes = STACK_BYTES
+            .checked_add(scratch)
+            .and_then(|n| n.checked_mul(width - 1))
+            .ok_or_else(|| Error::Limit("source worker scratch".into()))?;
+        let lease = admission.arbiter.admit(
+            &admission.resource,
+            admission.owner.clone(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes: bytes as u64,
+            }],
+        );
+        match lease.and_then(|lease| probe(width).map(|()| lease)) {
+            Err(Error::Resource(_) | Error::Limit(_)) => width -= 1,
+            result => break result?,
+        }
+    };
+    let work = &work;
+    std::thread::scope(|scope| {
+        let mut tasks = Vec::with_capacity(width - 1);
+        for worker in 1..width {
+            tasks.push(
+                std::thread::Builder::new()
+                    .stack_size(STACK_BYTES)
+                    .spawn_scoped(scope, move || work(worker, width))?,
+            );
+        }
+        let mut result = work(0, width);
+        for task in tasks {
+            let checked = task.join().unwrap_or_else(|_| {
+                Err(Error::State("source verification worker panicked".into()))
+            });
+            result = result.and(checked);
+        }
+        result
+    })
 }
 
 pub(crate) fn source_not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {

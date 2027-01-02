@@ -756,6 +756,23 @@ fn whole_hash_index_payload_and_actual_header_closure_fail_without_source_public
 }
 
 #[test]
+fn sparse_reads_respect_per_shard_and_combined_index_limits() {
+    let chunk = |sizes: &[u64]| {
+        WindowOpenLimits {
+            max_source_bytes: sizes.iter().sum(),
+            scan_chunk_bytes: 512 << 10,
+            ..Default::default()
+        }
+        .prefer_sparse_reads(sizes.iter().copied())
+        .scan_chunk_bytes
+    };
+    assert_eq!(chunk(&[10 << 30; 2]), 128 << 10);
+    assert_eq!(chunk(&[20 << 30]), 256 << 10); // same total, one manifest
+    assert_eq!(chunk(&[10 << 30; 3]), 256 << 10); // combined directory
+    assert_eq!(chunk(&[40 << 30; 2]), 512 << 10);
+}
+
+#[test]
 fn metadata_scan_and_window_capacity_refusals_are_real_and_do_not_fence() {
     let fixture = Fixture::new();
     let too_small = admission(META - 1, "host");
@@ -991,6 +1008,41 @@ impl ParameterFixture {
 impl Drop for ParameterFixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn scattered_gather_keeps_crossing_rows_and_releases_parallel_or_tight_scratch() {
+    let mut fixture = Fixture::new();
+    let values: Vec<f32> = (0..128 * 5).map(|n| n as f32).collect();
+    fixture.first = safetensors(
+        "matrix",
+        "F32",
+        &[128, 5],
+        &values
+            .iter()
+            .copied()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    fs::write(fixture.path.join(A), &fixture.first).unwrap();
+    fixture.index = serde_json::to_vec(&json!({
+        "metadata":{"total_size":values.len() * 4 + 12},"weight_map":{"matrix":A,"bf16":B}
+    }))
+    .unwrap();
+    let rows = (0..171).map(|i| (i * 37) % 128);
+    for extra in [8 << 20, 16 << 10] {
+        let host = admission(META + extra, "host");
+        let source = fixture.plan(&host).unwrap().open().unwrap();
+        let matrix = source.matrix("matrix", MatrixAxes::OutputInput).unwrap();
+        let gathered = source
+            .gather_rows(&matrix, rows.len(), rows.clone(), &AtomicBool::new(false))
+            .unwrap();
+        for (row, id) in gathered.values().chunks_exact(5).zip(rows.clone()) {
+            assert_eq!(row, &values[id * 5..][..5]);
+        }
+        drop(gathered);
+        assert_eq!(reserved(&host), META);
     }
 }
 

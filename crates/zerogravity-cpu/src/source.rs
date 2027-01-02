@@ -3,6 +3,7 @@
 mod batch;
 pub(crate) use batch::{MAX_ROWS as STRIPE_ROWS, project_stripes};
 pub use batch::{SourceBatch, matmul_with_source, projection_batch_rows};
+pub use quantization::projection_reader_rows;
 pub mod fp8;
 #[cfg(all(
     feature = "cache",
@@ -886,19 +887,19 @@ mod tests {
         let profile = ProjectionContract::Source;
         let encoding = profile.activation(kind)?;
         let activation = QuantizedActivation::prepare(encoding, &input)?;
-        // A full reader tile followed by four shared inputs and a scalar tail.
+        // Exercise both full and off-stripe reader ceilings plus a scalar tail.
         let zero = [0.; 96];
         let inputs: [_; STRIPE_ROWS + 7] =
             std::array::from_fn(|i| if i % 3 == 0 { &zero[..] } else { &input[..] });
         let mut tile = batch::BatchInputs::new(&inputs);
         assert!(matches!(
-            tile.prepare::<false>(encoding, input.len(), 8, 0),
+            tile.prepare::<false>(encoding, input.len(), 8, 0, None),
             Err(Error::Limit(_))
         ));
-        for (reduction, rows, span, value) in [
-            (GgmlBatch::Reference, 8, 3, 0.),
-            (GgmlBatch::Reference, 9, 8, 1.),
-            (GgmlBatch::Vector, 8, 3, 1.),
+        for (reduction, rows, span, limit, value) in [
+            (GgmlBatch::Reference, 8, 3, STRIPE_ROWS, 0.),
+            (GgmlBatch::Reference, 9, 8, STRIPE_ROWS - 2, 1.),
+            (GgmlBatch::Vector, 8, 3, STRIPE_ROWS - 2, 1.),
         ] {
             let weights = [large, unit, large].as_flattened().repeat(rows);
             let matrix = MatVecRegion {
@@ -912,8 +913,8 @@ mod tests {
             };
             let full = reduction.project_vector(matrix)?;
             assert_eq!(full, vec![value; rows]);
-            tile.prepare::<true>(encoding, input.len(), rows, 0)?;
-            let batch = tile.prepare::<true>(encoding, input.len(), rows, 2)?;
+            tile.prepare::<true>(encoding, input.len(), rows, 0, None)?;
+            let batch = tile.prepare::<true>(encoding, input.len(), rows, 2, None)?;
             let mut one = vec![f32::NAN; rows];
             let mut many = vec![f32::NAN; rows * batch.inputs.len()];
             let bytes = checked_row_bytes(matrix)?;
@@ -938,7 +939,7 @@ mod tests {
                     None,
                     &mut many[start..],
                     reduction,
-                    STRIPE_ROWS,
+                    batch::StripeBudget::Prompt(limit),
                     &false.into(),
                 )?;
             }

@@ -163,20 +163,109 @@ __device__ __forceinline__ unsigned small4(const unsigned char* w, unsigned lane
     return v;
 }
 
-// Four independent output channels per wave, or four input groups sharing
-// one channel. Each eight-lane group retains the same ordered dot.
+// A full K wave decodes each grid fragment once. The other three
+// subgroups consume the same weight, never another input's activation.
+struct Fragment {
+    unsigned codes;
+    int scale;
+    unsigned shift4;
+};
+
+template<Format F, bool fold>
+__device__ __forceinline__ Fragment grid_fragment(const unsigned char* w, unsigned g, unsigned lane) {
+    int s = 1, shift = 0;
+    unsigned v = grid4<F>(w, g, lane, s, shift);
+    unsigned shift4 = 0;
+    if constexpr (F == IQ1_S || F == IQ1_M) {
+        if constexpr (fold) {
+            // 0, 1 and -1 select bytes 0, 1 and 3 of [0, s, 0, -s].
+            v = __builtin_amdgcn_perm(0, unsigned(s) * 0xff000100u, v & 0x03030303u);
+        }
+        if constexpr (F == IQ1_M) shift4 = (unsigned(shift * s) & 255) * 0x01010101u;
+    }
+    return {v, s, shift4};
+}
+
+__device__ __forceinline__ Fragment iq4_fragment(const unsigned char* w, unsigned g, unsigned lane) {
+    const unsigned lo = w[4 + g/2] >> (4*(g%2));
+    const unsigned hi = w[2 + g/4] >> (2*(g%4));
+    return {lookup4(w + 8 + 16*g, lane), int((lo & 15) | ((hi & 3) << 4)) - 32, 0};
+}
+
+template<Format F>
+__device__ __forceinline__ Fragment k_fragment(const unsigned char* w, unsigned g, unsigned lane) {
+    static_assert(F == IQ4_XS || F == Q2_K || F == Q3_K || F == Q6_K || F == TQ2_0);
+    if constexpr (F == IQ4_XS) return iq4_fragment(w,g,lane);
+    unsigned v = 0;
+    int s = 1;
+    if constexpr (F == TQ2_0 || F == Q2_K || F == Q3_K) {
+        constexpr unsigned start = F == Q3_K ? 32 : F == Q2_K ? 16 : 0;
+        const unsigned packed = read4(w + start + (g/4)*32 + lane*4);
+        v = (packed >> ((g % 4) * 2)) & 0x03030303u;
+        const unsigned j = 2*g + lane/4;
+        if constexpr (F == Q2_K) s = w[j] & 15;
+        if constexpr (F == Q3_K) {
+            const unsigned lo = w[96 + j%8] >> (4*(j/8));
+            const unsigned hi = w[104 + j%4] >> (2*(j/4));
+            s = int((lo & 15) | ((hi & 3) << 4)) - 32;
+            v |= ((~read4(w + 4*lane) >> g) & 0x01010101u) * 252;
+        }
+    } else if constexpr (F == Q6_K) {
+        const unsigned j = (g / 4) * 64 + lane * 4;
+        const unsigned lo = read4(w + j + (g & 1) * 32);
+        const unsigned hi = read4(w + 128 + (g / 4) * 32 + lane * 4);
+        v = ((lo >> ((g & 2) * 2)) & 0x0f0f0f0fu)
+          | (((hi >> ((g & 3) * 2)) << 4) & 0x30303030u);
+        s = int(static_cast<signed char>(w[192 + 2*g + lane/4]));
+    }
+    return {v,s,0};
+}
+
+template<Format F>
+__device__ __forceinline__ unsigned affine_codes(unsigned pair, unsigned high, unsigned g) {
+    unsigned v = (pair >> ((g & 1)*4)) & 0x0f0f0f0fu;
+    if constexpr (F == Q5_K) v |= ((high >> g) << 4) & 0x10101010u;
+    return v;
+}
+
+// Apply the two signed 16-code sums without a second global load.
+__device__ __forceinline__ int weighted_sums(int pair, int lo, int hi) {
+    return int(short(pair)) * lo + (pair >> 16) * hi;
+}
+
+// Q8_0 and IQ4_NL retain the original half at the start of each block.
+// The static scale plane has the same value; avoid a second weight stream.
+__device__ __forceinline__ float inline_scale(const unsigned char* block) {
+    _Float16 scale;
+    __builtin_memcpy(&scale, block, sizeof(scale));
+    return float(scale);
+}
+
+__device__ __forceinline__ void publish_dot(float* output, unsigned* status, unsigned* certificate,
+                                             unsigned at, float y, unsigned flags) {
+    output[at] = y;
+    status[at] = flags;
+    if constexpr (ZG_CERTIFY) {
+        const unsigned fault = flags | (finite_word(y) ? 0u : ZG_NONFINITE_VALUE);
+        if (fault) atomicOr(certificate, fault);
+    }
+}
+
+#if !ZG_MATRIX
+// A subgroup owns one ordered eight-lane reduction per input and channel.
 template<Format F, unsigned stride>
 __device__ __forceinline__ void project(
     const unsigned char* weights, const float* scales, const float* minima,
     const float* parameters, const int* codes, float* output, unsigned* status,
     unsigned* certificate, const unsigned long long* info) {
     const unsigned rows = info[0], blocks = info[1];
-    constexpr bool wave = ZG_COLUMNS == 16 || ZG_COLUMNS == 32;
+    constexpr bool wave = ZG_COLUMNS == 16;
     constexpr unsigned lanes = wave ? 32 : 8;
-    constexpr unsigned N = wave ? ZG_COLUMNS / 4 : ZG_COLUMNS;
+    constexpr unsigned N = wave ? ZG_COLUMNS / 4 : ZG_COLUMNS, M = ZG_CHANNELS;
+    static_assert(wave || M == 1);
     const unsigned row_tile = ZG_INPUTS_FIRST ? blockIdx.y : blockIdx.x;
     const unsigned input_tile = ZG_INPUTS_FIRST ? blockIdx.x : blockIdx.y;
-    const unsigned row = row_tile * (blockDim.x / lanes) + threadIdx.x / lanes;
+    const unsigned row = (row_tile * (blockDim.x / lanes) + threadIdx.x / lanes) * M;
     const unsigned group = (threadIdx.x % lanes) / 8, lane = threadIdx.x % 8;
     const unsigned first = input_tile * ZG_COLUMNS + group * N;
     if (row >= rows) return;
@@ -188,32 +277,61 @@ __device__ __forceinline__ void project(
     constexpr bool grid = F == IQ1_S || F == IQ1_M || F == IQ2_XXS || F == IQ2_XS
                        || F == IQ2_S || F == IQ3_XXS || F == IQ3_S;
     constexpr unsigned record = (small || groups > 1) ? 8 : 80;
-    float sums[N] = {}, corrections[N] = {};
-    unsigned flags[N] = {};
+    float sums[M*N] = {}, corrections[M*N] = {};
+    unsigned flags[M*N] = {};
     const unsigned paired = lookup ? blocks & ~1u : blocks / groups;
-    if constexpr (wave) {
-        static_assert(F == Q8_0);
+    if constexpr (!wave && F == Q8_0) {
+        // Keep several consecutive blocks in flight, including decode.
+        #pragma unroll 4
+        for (unsigned i = 0; i < blocks; ++i) {
+            const unsigned char* w = weights + (weight_row * blocks + i) * stride;
+            const unsigned v = small4<F>(w,lane);
+            const float wd = inline_scale(w);
+            #pragma unroll
+            for (unsigned t = 0; t < N; ++t) {
+                const unsigned at = (first + t) * blocks + i;
+                const float d = ordered_mul(wd,parameters[4*at+2]);
+                sums[t] = mad(d, dot4(v,codes[8*at+lane]), sums[t]);
+            }
+        }
+    } else if constexpr (wave && F == Q8_0) {
+        // All four subgroups share the channel panel and its scale stream.
+        const unsigned base = __builtin_amdgcn_readfirstlane(weight_row * blocks);
         for (unsigned i = 0; i < blocks; i += 4) {
-            // Consecutive 34-byte records. Each subgroup loads one weight
-            // block, then all four consume each block in source order.
-            const unsigned id = weight_row * blocks + i + group;
-            const unsigned fragment = small4<F>(weights + id * stride, lane);
-            const float weight = scales[id];
+            // Each subgroup loads one 34-byte block per channel. Consume
+            // all four in source order without shuffling uniform scales.
+            unsigned fragment[M];
+            #pragma unroll
+            for (unsigned r = 0; r < M; ++r) {
+                const unsigned id = base + r * blocks + i + group;
+                fragment[r] = small4<F>(weights + id * stride, lane);
+            }
             #pragma unroll
             for (unsigned b = 0; b < 4; ++b) {
-                const unsigned v = __shfl(fragment, b * 8 + lane, 32);
-                const float d = __shfl(weight, b * 8, 32);
+                unsigned v[M];
+                float d[M];
+                #pragma unroll
+                for (unsigned r = 0; r < M; ++r) {
+                    v[r] = __shfl(fragment[r], b * 8 + lane, 32);
+                    d[r] = scales[base + r * blocks + i + b];
+                }
                 #pragma unroll
                 for (unsigned t = 0; t < N; ++t) {
                     const unsigned at = (first + t) * blocks + i + b;
-                    const float scale = ordered_mul(d, parameters[4 * at + 2]);
-                    if (!finite_word(scale)) flags[t] |= 8;
-                    sums[t] = mad(scale, dot4(v, codes[8 * at + lane]), sums[t]);
+                    const float x = parameters[4 * at + 2];
+                    const int q = codes[8 * at + lane];
+                    #pragma unroll
+                    for (unsigned r = 0; r < M; ++r) {
+                        const float scale = ordered_mul(d[r], x);
+                        const unsigned dest = r * N + t;
+                        sums[dest] = mad(scale, dot4(v[r], q), sums[dest]);
+                    }
                 }
             }
         }
     } else for (unsigned i = 0; i < paired; ++i) {
-        const unsigned id = weight_row * (blocks / groups) + i;
+        const unsigned first_id = weight_row * (blocks / groups) + i;
+        const unsigned id = wave ? __builtin_amdgcn_readfirstlane(first_id) : first_id;
         const unsigned char* w = weights + id * stride;
         const unsigned input = first * blocks + i * groups;
         const int* q = codes + input * record;
@@ -254,161 +372,177 @@ __device__ __forceinline__ void project(
             }
             continue;
         }
+        constexpr bool affine = F == Q4_K || F == Q5_K;
+        constexpr bool fold = (N == 8 || wave) && (F == Q2_K || F == IQ1_S || F == IQ1_M);
         const signed char* sub = reinterpret_cast<const signed char*>(w + (F == Q6_K ? 192 : 0));
-        int products[N] = {}, shifts[N] = {};
-        int minimum = 0;
+        int products[M*N] = {}, shifts[M*N] = {};
         if constexpr (small) {
             const unsigned v = small4<F>(w, lane);
             #pragma unroll
             for (unsigned t = 0; t < N; ++t)
                 products[t] = dot4(v, q[t*blocks*record + lane]);
-        } else {
-            constexpr bool affine = F == Q4_K || F == Q5_K;
-            const unsigned base = affine ? read4(w + 4) : 0;
-            const unsigned extra = affine ? read4(w + 12) : 0;
-            if constexpr (affine) minimum = factor(read4(w + 8), extra >> 4, lane);
-            const unsigned high5 = F == Q5_K ? read4(w + 16 + lane * 4) : 0;
+        } else if constexpr (affine || grid) {
+            // Two 32-code groups in each Q4/Q5 word. Across the wave,
+            // load the four pairs once per output, not once per subgroup.
+            unsigned base[M], extra[M], high5[M] = {}, pair[M];
+            if constexpr (affine) {
+                #pragma unroll
+                for (unsigned r = 0; r < M; ++r) {
+                    const unsigned char* wr = w + r*blocks*stride;
+                    base[r] = read4(wr + 4);
+                    extra[r] = read4(wr + 12);
+                    if constexpr (F == Q5_K) high5[r] = read4(wr + 16 + lane*4);
+                    if constexpr (wave) pair[r] = read4(wr + (F == Q5_K ? 48 : 16) + 32*group + lane*4);
+                }
+            }
+            constexpr unsigned share = wave && grid ? 4 : 1;
+            #pragma unroll
+            for (unsigned start = 0; start < 8; start += share) {
+                Fragment part[M];
+                if constexpr (grid) {
+                    #pragma unroll
+                    for (unsigned r = 0; r < M; ++r)
+                        part[r] = grid_fragment<F, fold>(w + r*blocks*stride, start + group, lane);
+                }
+                #pragma unroll
+                for (unsigned j = 0; j < share; ++j) {
+                    const unsigned g = start + j;
+                    unsigned x[N];
+                    #pragma unroll
+                    for (unsigned t = 0; t < N; ++t)
+                        x[t] = q[t*blocks*record + 8*g + lane];
+                    #pragma unroll
+                    for (unsigned r = 0; r < M; ++r) {
+                        unsigned v, shift4 = 0;
+                        int s = 1;
+                        if constexpr (affine) {
+                            const unsigned char* wr = w + r*blocks*stride;
+                            unsigned lo;
+                            if constexpr (wave) lo = __shfl(pair[r], (g/2)*8 + lane, 32);
+                            else lo = read4(wr + (F == Q5_K ? 48 : 16) + (g/2)*32 + lane*4);
+                            v = affine_codes<F>(lo, high5[r], g);
+                            s = factor(base[r], extra[r], g);
+                        } else if constexpr (wave) {
+                            v = __shfl(part[r].codes, 8*j + lane, 32);
+                            if constexpr (!fold) s = __shfl(part[r].scale, 8*j + lane, 32);
+                            if constexpr (F == IQ1_M) shift4 = __shfl(part[r].shift4, 8*j + lane, 32);
+                        } else {
+                            v = part[r].codes;
+                            s = part[r].scale;
+                            shift4 = part[r].shift4;
+                        }
+                        #pragma unroll
+                        for (unsigned t = 0; t < N; ++t) {
+                            const unsigned dest = r*N + t;
+                            if constexpr (fold) products[dest] = dot4(v, x[t], products[dest]);
+                            else products[dest] += s * dot4(v, x[t]);
+                            if constexpr (F == IQ1_M) shifts[dest] = dot4(shift4, x[t], shifts[dest]);
+                        }
+                    }
+                }
+            }
+        } else if constexpr (groups == 1) {
             #pragma unroll
             for (unsigned g = 0; g < 8; ++g) {
                 unsigned v;
-                int s = 1, shift = 0;
-                if constexpr (grid) {
-                    v = grid4<F>(w, g, lane, s, shift);
-                } else if constexpr (F == TQ1_0) {
+                int s = 1;
+                if constexpr (F == TQ1_0) {
                     v = trits4(w, g*32 + lane*4);
-                } else if constexpr (F == IQ4_XS) {
-                    const unsigned lo = w[4 + g/2] >> (4*(g%2));
-                    const unsigned hi = w[2 + g/4] >> (2*(g%4));
-                    s = int((lo & 15) | ((hi & 3) << 4)) - 32;
-                    v = lookup4(w + 8 + 16*g, lane);
-                } else if constexpr (F == TQ2_0 || F == Q2_K || F == Q3_K) {
-                    constexpr unsigned start = F == Q3_K ? 32 : F == Q2_K ? 16 : 0;
-                    const unsigned packed = read4(w + start + (g/4)*32 + lane*4);
-                    v = (packed >> ((g % 4) * 2)) & 0x03030303u;
-                    const unsigned j = 2*g + lane/4;
-                    if constexpr (F == Q2_K) s = w[j] & 15;
-                    if constexpr (F == Q3_K) {
-                        const unsigned lo = w[96 + j%8] >> (4*(j/8));
-                        const unsigned hi = w[104 + j%4] >> (2*(j/4));
-                        s = int((lo & 15) | ((hi & 3) << 4)) - 32;
-                        v |= ((~read4(w + 4*lane) >> g) & 0x01010101u) * 252;
-                    }
-                } else if constexpr (F == Q6_K) {
-                    const unsigned j = (g / 4) * 64 + lane * 4;
-                    const unsigned lo = read4(w + j + (g & 1) * 32);
-                    const unsigned hi = read4(w + 128 + (g / 4) * 32 + lane * 4);
-                    v = ((lo >> ((g & 2) * 2)) & 0x0f0f0f0fu)
-                      | (((hi >> ((g & 3) * 2)) << 4) & 0x30303030u);
-                    s = sub[2*g + lane/4];
                 } else {
-                    const unsigned lo = read4(w + (F == Q5_K ? 48 : 16) + (g/2)*32 + lane*4);
-                    v = (lo >> ((g & 1) * 4)) & 0x0f0f0f0fu;
-                    if constexpr (F == Q5_K) v |= ((high5 >> g) << 4) & 0x10101010u;
-                    s = factor(base, extra, g);
+                    const auto part = k_fragment<F>(w,g,lane);
+                    s = part.scale;
+                    v = part.codes;
                 }
-                // Amortize byte scaling over a full tile. Only fold factors
-                // that fit signed bytes; keep the IQ1_M shift dot separate.
-                constexpr bool fold = N == 8 && (F == Q2_K || F == IQ1_S || F == IQ1_M);
-                unsigned shift4 = 0;
-                if constexpr (fold) {
-                    if constexpr (F == Q2_K) {
-                        v *= unsigned(s); // 3 * 15: no carry between bytes
-                    } else {
-                        // Ternary 0, 1, -1 select bytes 0, 1, 3 of [0, s, 0, -s].
-                        v = __builtin_amdgcn_perm(0, unsigned(s) * 0xff000100u, v & 0x03030303u);
-                        if constexpr (F == IQ1_M)
-                            shift4 = (unsigned(shift * s) & 255) * 0x01010101u;
-                    }
-                }
+                if constexpr (fold) v *= unsigned(s); // Q2_K: 3 * 15 cannot carry.
                 #pragma unroll
                 for (unsigned t = 0; t < N; ++t) {
                     const unsigned x = q[t*blocks*record + 8*g + lane];
-                    if constexpr (fold) {
-                        products[t] = dot4(v, x, products[t]);
-                        if constexpr (F == IQ1_M) shifts[t] = dot4(shift4, x, shifts[t]);
-                    } else {
-                        products[t] += s * dot4(v, x);
-                        if constexpr (F == IQ1_M)
-                            shifts[t] += (shift * s) * dot4(0x01010101u, x);
-                    }
+                    if constexpr (fold) products[t] = dot4(v, x, products[t]);
+                    else products[t] += s * dot4(v, x);
+                }
+            }
+        }
+        // Neighboring correction lanes share one pair of input sums. IQ1_S
+        // and Q5_K then reduce the four pairs in integer space; Q4_K keeps
+        // each pair's original FP32 chain until the end of the row.
+        constexpr bool paired_bias = affine || F == IQ1_S;
+        const unsigned even = lane & 6u;
+        int lo[M], hi[M];
+        if constexpr (paired_bias) {
+            #pragma unroll
+            for (unsigned r = 0; r < M; ++r) {
+                const unsigned char* wr = w + r*blocks*stride;
+                if constexpr (affine) {
+                    const unsigned a = read4(wr + 8), b = read4(wr + 12) >> 4;
+                    lo[r] = factor(a, b, even);
+                    hi[r] = factor(a, b, even + 1);
+                } else {
+                    const unsigned a = read4(wr + 34 + 2*even);
+                    const int sa = 1 + 2*((a >> 12) & 7), sb = 1 + 2*((a >> 28) & 7);
+                    lo[r] = (a & 0x8000) ? -sa : sa;
+                    hi[r] = (a & 0x80000000u) ? -sb : sb;
                 }
             }
         }
         #pragma unroll
         for (unsigned t = 0; t < N; ++t) {
             const float d = parameters[(input + t*blocks)*4 + 2];
-            const float scale = ordered_mul(scales[id], d);
-            if (!finite_word(scale)) flags[t] |= 8;
-            if constexpr (F == Q4_0) {
-                // Aligned Q4_0 is one integer sum and one FMA per block.
-                #pragma unroll
-                for (int mask = 4; mask; mask >>= 1)
-                    products[t] += __shfl_xor(products[t], mask, 8);
-            }
-            if constexpr (F == Q4_1 || F == Q5_1) {
-                // Q8_1 stores half(sum(q) * unrounded_d). Accumulate the
-                // offset separately in block order, not in the dot FMA.
-                const float sum = parameters[(input + t*blocks)*4 + 3];
-                const float offset = ordered_mul(minima[id], sum);
-                if (!finite_word(offset)) flags[t] |= 8;
-                corrections[t] = ordered_add(corrections[t], offset);
-            } else if constexpr (!small) {
-                const int* sums16 = q + t*blocks*record + 64 + 2*lane;
-                if constexpr (F == IQ1_S) {
-                    // One integer correction per block, not one FMA per lane.
-                    const unsigned meta = read2(w + 34 + 2*lane);
-                    const int s = 1 + 2*((meta >> 12) & 7);
-                    int offset = (sums16[0] + sums16[1]) * ((meta & 0x8000) ? -s : s);
+            const int* sums16 = q + t*blocks*record + (small || groups > 1 ? 0 : 64);
+            #pragma unroll
+            for (unsigned r = 0; r < M; ++r) {
+                const unsigned at = r*N + t, block = id + r*blocks;
+                const float scale = ordered_mul(scales[block], d);
+                if (!finite_word(scale)) flags[at] |= 8;
+                if constexpr (F == Q4_0) {
                     #pragma unroll
                     for (int mask = 4; mask; mask >>= 1)
-                        offset += __shfl_xor(offset, mask, 8);
-                    corrections[t] = mad(scale, offset, corrections[t]);
-                } else if constexpr (F == IQ1_M) {
-                    corrections[t] = mad(scale, shifts[t], corrections[t]);
-                } else if constexpr (F == Q6_K) {
-                    const int offset = sums16[0]*sub[2*lane] + sums16[1]*sub[2*lane+1];
-                    products[t] -= 32 * offset;
-                } else if constexpr (F == TQ1_0 || F == TQ2_0) {
-                    // Adjacent Q8_K sums, not the interleaved product lanes.
-                    products[t] -= sums16[0] + sums16[1];
-                } else if constexpr (F == Q2_K) {
-                    const int offset = sums16[0]*(w[2*lane] >> 4) + sums16[1]*(w[2*lane+1] >> 4);
-                    const float bias = ordered_mul(minima[id], -d);
-                    if (!finite_word(bias)) flags[t] |= 8;
-                    sums[t] = mad(bias, offset, sums[t]);
-                } else if constexpr (F == Q4_K || F == Q5_K) {
-                    int offset = (sums16[0] + sums16[1]) * minimum;
-                    const float bias = ordered_mul(minima[id], -d);
-                    if (!finite_word(bias)) flags[t] |= 8;
-                    offset += __shfl_xor(offset, 1, 8);
-                    if constexpr (F == Q5_K) {
+                        products[at] += __shfl_xor(products[at], mask, 8);
+                }
+                if constexpr (F == Q4_1 || F == Q5_1) {
+                    const float sum = parameters[(input + t*blocks)*4 + 3];
+                    const float offset = ordered_mul(minima[block], sum);
+                    if (!finite_word(offset)) flags[at] |= 8;
+                    corrections[at] = ordered_add(corrections[at], offset);
+                } else if constexpr (paired_bias) {
+                    int offset = sums16[8+even]*lo[r] + sums16[9+even]*hi[r];
+                    if constexpr (F != Q4_K) {
                         offset += __shfl_xor(offset, 2, 8);
                         offset += __shfl_xor(offset, 4, 8);
                     }
-                    corrections[t] = mad(bias, offset, corrections[t]);
+                    float bias = scale;
+                    if constexpr (affine) {
+                        bias = ordered_mul(minima[block], -d);
+                        if (!finite_word(bias)) flags[at] |= 8;
+                    }
+                    corrections[at] = mad(bias, offset, corrections[at]);
+                } else if constexpr (F == IQ1_M) {
+                    corrections[at] = mad(scale, shifts[at], corrections[at]);
+                } else if constexpr (F == Q6_K) {
+                    products[at] -= 32 * weighted_sums(sums16[lane], sub[2*lane], sub[2*lane+1]);
+                } else if constexpr (F == TQ1_0 || F == TQ2_0) {
+                    products[at] -= sums16[8+lane];
+                } else if constexpr (F == Q2_K) {
+                    const int offset = weighted_sums(sums16[lane], w[2*lane] >> 4, w[2*lane+1] >> 4);
+                    const float bias = ordered_mul(minima[block], -d);
+                    if (!finite_word(bias)) flags[at] |= 8;
+                    sums[at] = mad(bias, offset, sums[at]);
                 }
-            }
-            if constexpr (lookup) {
-                // Independent even/odd chains, joined before the lane sum.
-                if (i & 1) corrections[t] = mad(scale, products[t], corrections[t]);
-                else sums[t] = mad(scale, products[t], sums[t]);
-            } else {
-                // Round the corrected integer lane to FP32 (Q6_K can exceed
-                // 24 bits), then fuse once. Widening can lose a midpoint bit.
-                sums[t] = mad(scale, products[t], sums[t]);
+                if constexpr (lookup) {
+                    if (i & 1) corrections[at] = mad(scale, products[at], corrections[at]);
+                    else sums[at] = mad(scale, products[at], sums[at]);
+                } else {
+                    // Round the corrected integer lane to FP32 before the FMA.
+                    sums[at] = mad(scale, products[at], sums[at]);
+                }
             }
         }
     }
     #pragma unroll
-    for (unsigned t = 0; t < N; ++t) {
+    for (unsigned t = 0; t < M*N; ++t) {
         float acc = sums[t], correction = corrections[t];
         if constexpr (lookup || F == Q2_0) acc = ordered_add(acc, correction);
-        #pragma unroll
-        for (int mask = 4; mask; mask >>= 1) {
-            if constexpr (F != Q4_0) acc = ordered_add(acc, __shfl_xor(acc, mask, 8));
-            if constexpr (F == IQ1_M)
-                correction = ordered_add(correction, __shfl_xor(correction, mask, 8));
-        }
+        if constexpr (F != Q4_0) acc = ordered_sum_lanes8(acc);
+        if constexpr (F == IQ1_M) correction = ordered_sum_lanes8(correction);
         if constexpr (F == IQ1_S || F == IQ1_M)
             acc = ordered_add(acc, ordered_mul(0.125f, correction));
         if constexpr (F == IQ2_XXS || F == IQ2_XS || F == IQ2_S)
@@ -434,16 +568,18 @@ __device__ __forceinline__ void project(
         if constexpr (F == Q5_K) correction = ordered_add(correction, 0.0f);
         if constexpr (F == Q4_K || F == Q5_K || F == Q4_1 || F == Q5_1) acc = ordered_add(acc, correction);
         if (!lane) {
-            const unsigned at = (first + t)*rows + row;
-            output[at] = acc;
-            status[at] = flags[t];
-            if constexpr (ZG_CERTIFY) {
-                const unsigned fault = flags[t] | (finite_word(acc) ? 0u : ZG_NONFINITE_VALUE);
-                if (fault) atomicOr(certificate, fault);
-            }
+            const unsigned at = (first + t % N)*rows + row + t / N;
+            // Both Q8_0 scales round through half. Finite terms are <2^48;
+            // even at 2^73 a term cannot advance an FP32 lane by half an
+            // ulp. Only a nonfinite scale can poison the eight-lane sum,
+            // and it always does (including an FMA with a zero dot).
+            if constexpr (F == Q8_0) flags[t] = finite_word(acc) ? 0u : 8u;
+            publish_dot(output,status,certificate,at,acc,flags[t]);
         }
     }
 }
+
+#endif
 
 #if ZG_CERTIFY
 #define ZG_CERT_ARG unsigned* certificate,
@@ -452,8 +588,18 @@ __device__ __forceinline__ void project(
 #define ZG_CERT_ARG
 #define ZG_CERT_WORD nullptr
 #endif
+#if ZG_MATRIX
+#define ZG_PROJECT project_matrix
+#else
+#define ZG_PROJECT project
+#endif
+#if ZG_MATRIX && !ZG_SHORT_BLOCK
+#define ZG_BOUNDS __launch_bounds__(ZG_THREADS)
+#else
+#define ZG_BOUNDS
+#endif
 #define PACKED_ROWS(name, format, stride) \
-extern "C" __global__ void name(const unsigned char* w, const float* scales, const float* minima, \
+extern "C" __global__ ZG_BOUNDS void name(const unsigned char* w, const float* scales, const float* minima, \
     const float* parameters, const int* codes, float* out, unsigned* status, ZG_CERT_ARG const unsigned long long* info) { \
-    project<format, stride>(w, scales, minima, parameters, codes, out, status, ZG_CERT_WORD, info); \
+    ZG_PROJECT<format, stride>(w, scales, minima, parameters, codes, out, status, ZG_CERT_WORD, info); \
 }

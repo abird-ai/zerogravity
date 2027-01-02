@@ -1,6 +1,7 @@
 //! Authenticated matrix rows into the original immutable resident planes.
 use super::{BufferRole, ResidentInitialization, ResidentLease};
 use crate::{
+    hip::half_rows::HalfLayout,
     host_descriptor::{StaticLayout, StaticSource},
     resident_program::BufferRange,
 };
@@ -21,6 +22,14 @@ use zerogravity_core::{
     },
 };
 
+// Leave room for both boundary chunks of an unaligned source range.
+pub(crate) fn matrix_transfer_bytes(source: &VerifiedTensorSource) -> usize {
+    source
+        .staging_chunk_bytes()
+        .saturating_mul(256)
+        .min(16 << 20)
+}
+
 struct Transfer {
     window: TensorWindow,
     planes: [Option<Bytes>; 3],
@@ -33,6 +42,7 @@ impl Transfer {
         window: TensorWindow,
         stride: usize,
         scales: bool,
+        half: HalfLayout,
     ) -> Result<Self> {
         let matrix = window.matrix();
         let kind = matrix.tensor().kind;
@@ -45,7 +55,10 @@ impl Transfer {
             .and_then(|n| n.checked_add(4096))
             .ok_or_else(|| Error::Limit("matrix transfer workspace".into()))?;
         let workspace = source.reserve_transfer_workspace(charge)?;
-        let planes = if scales || kind == Scalar(ScalarDType::F32) {
+        let planes = if half == HalfLayout::Bands {
+            let bytes = HalfLayout::pack_bands(window.as_slice(), matrix.columns())?;
+            [Some(Bytes::from_bytes_vec(bytes).shared()), None, None]
+        } else if scales || kind == Scalar(ScalarDType::F32) {
             let (descriptor, values) = StaticSource::from_region(MatVecRegion {
                 source_identity: source.source_identity(),
                 tensor_name: &matrix.tensor().name,
@@ -109,6 +122,7 @@ impl ResidentInitialization<'_> {
             &matrix,
             0..matrix.rows(),
             [Some(packed), scales, biases],
+            HalfLayout::Rows,
             None,
         )
         .await
@@ -121,6 +135,7 @@ impl ResidentInitialization<'_> {
         matrix: &VerifiedMatrix,
         rows: std::ops::Range<usize>,
         planes: [Option<&ResidentLease>; 3],
+        half: HalfLayout,
         cancelled: Option<&AtomicBool>,
     ) -> Result<()> {
         not_cancelled(cancelled)?;
@@ -144,10 +159,20 @@ impl ResidentInitialization<'_> {
         {
             return Err(Error::State("matrix upload plane extent/alias".into()));
         }
-        // Leave room for both boundary chunks of an unaligned source range.
-        let target = (256 * source.staging_chunk_bytes()).min(16 << 20);
-        let mut tile = matrix.tile_rows(target, count);
-        if scales && matrix.tensor().kind == Quantized(QuantScheme::Q4_0) {
+        let mut tile = matrix.tile_rows(matrix_transfer_bytes(source), count);
+        if half == HalfLayout::Bands {
+            if scales
+                || !matches!(
+                    matrix.tensor().kind,
+                    Scalar(ScalarDType::Bf16 | ScalarDType::F16)
+                )
+                || !rows.start.is_multiple_of(HalfLayout::CHANNELS)
+                || !count.is_multiple_of(HalfLayout::CHANNELS)
+            {
+                return Err(Error::State("invalid half matrix packing".into()));
+            }
+            tile -= tile % HalfLayout::CHANNELS;
+        } else if scales && matrix.tensor().kind == Quantized(QuantScheme::Q4_0) {
             tile -= tile % 8;
         }
         if tile == 0 {
@@ -172,7 +197,7 @@ impl ResidentInitialization<'_> {
             let window =
                 source.read_transfer_rows_reusing(matrix, range.clone(), cancelled, previous)?;
             window.require_rows(matrix, range)?;
-            let flight = Arc::new(Transfer::prepare(source, window, stride, scales)?);
+            let flight = Arc::new(Transfer::prepare(source, window, stride, scales, half)?);
             let mut views = Vec::with_capacity(3);
             for (lease, data) in planes.into_iter().zip(&flight.planes) {
                 match (lease, data) {

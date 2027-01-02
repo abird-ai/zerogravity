@@ -433,50 +433,58 @@ impl HostKv {
             );
             (&selected.0, &selected.1)
         };
-        let scores = crate::source_attention_qk_retained(
-            AttentionQkRegion {
-                source_identity,
-                operation: "attn_qk",
-                query,
+        let batch = rows.batch;
+        let attend = || {
+            let scores = crate::source_attention_qk_retained(
+                AttentionQkRegion {
+                    source_identity,
+                    operation: "attn_qk",
+                    query,
+                    keys,
+                    head_width,
+                    query_heads,
+                    kv_heads,
+                    scale: (head_width as f32).sqrt().recip(),
+                },
                 keys,
+            )?
+            .scores;
+            let softmax = AttentionSoftmaxRegion {
+                source_identity,
+                operation: "attn_softmax",
+                scores: &scores,
+                heads: query_heads,
+                width,
+            };
+            let (weights, extent) = if positions.is_empty() {
+                (crate::source_attention_softmax(softmax)?, width)
+            } else {
+                (
+                    zerogravity_cpu::ops::source_attention_softmax_at(softmax, positions)?,
+                    self.keys.len(),
+                )
+            };
+            let pv = AttentionValueRegion {
+                source_identity,
+                operation: "attn_value",
+                probabilities: &weights.probabilities,
+                values,
                 head_width,
                 query_heads,
                 kv_heads,
-                scale: (head_width as f32).sqrt().recip(),
-            },
-            keys,
-        )?
-        .scores;
-        let softmax = AttentionSoftmaxRegion {
-            source_identity,
-            operation: "attn_softmax",
-            scores: &scores,
-            heads: query_heads,
-            width,
+                padded_tokens: extent.next_multiple_of(32),
+            };
+            if positions.is_empty() {
+                batch.attention_value_retained(pv, values)
+            } else {
+                batch.attention_value_at_retained(pv, values, positions)
+            }
         };
-        let (weights, extent) = if positions.is_empty() {
-            (crate::source_attention_softmax(softmax)?, width)
+        // Enter once for QK, head normalization and channel-parallel PV.
+        if width >= 512 && head_width >= 64 {
+            zerogravity_cpu::runtime::in_worker(attend)
         } else {
-            (
-                zerogravity_cpu::ops::source_attention_softmax_at(softmax, positions)?,
-                self.keys.len(),
-            )
-        };
-        let pv = AttentionValueRegion {
-            source_identity,
-            operation: "attn_value",
-            probabilities: &weights.probabilities,
-            values,
-            head_width,
-            query_heads,
-            kv_heads,
-            padded_tokens: extent.next_multiple_of(32),
-        };
-        if positions.is_empty() {
-            rows.batch.attention_value_retained(pv, values)
-        } else {
-            rows.batch
-                .attention_value_at_retained(pv, values, positions)
+            attend()
         }
     }
 }

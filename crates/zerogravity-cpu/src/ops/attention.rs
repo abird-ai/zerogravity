@@ -378,6 +378,23 @@ fn qk_block<const N: usize>(
 pub fn source_attention_softmax(
     r: AttentionSoftmaxRegion<'_>,
 ) -> Result<AttentionSoftmaxCompleted> {
+    attention_softmax(r, None)
+}
+
+/// Missing scores contribute zero in their original eight-lane group.
+/// Do not shift later scores or allocate for the full history.
+pub fn source_attention_softmax_at(
+    r: AttentionSoftmaxRegion<'_>,
+    positions: &[usize],
+) -> Result<AttentionSoftmaxCompleted> {
+    check_positions(positions, r.width)?;
+    attention_softmax(r, Some(positions))
+}
+
+fn attention_softmax(
+    r: AttentionSoftmaxRegion<'_>,
+    positions: Option<&[usize]>,
+) -> Result<AttentionSoftmaxCompleted> {
     #[cfg(target_arch = "x86_64")]
     if r.scores.len() >= 32 * 1024
         && r.heads > 1
@@ -385,18 +402,41 @@ pub fn source_attention_softmax(
         && source_f32::avx2_available()
     {
         r.validate()?;
-        if let Some(ready) = softmax_heads(r) {
+        if let Some(ready) = softmax_heads(r, positions) {
             ready.validate(r)?;
             return Ok(ready);
         }
     }
-    softmax(r, super::ggml_source_exp_sum::<true>)
+    softmax(r, |row, out| {
+        let begin = out.len();
+        let sum = super::ggml_source_exp_sum::<true>(row, out);
+        positions.map_or(sum, |p| masked_sum(&out[begin..], p))
+    })
+}
+
+// Max and exponentiation are independent of the mask. Only the denominator
+// needs the original column numbers, grouped before the FP64 accumulation.
+fn masked_sum(exp: &[f32], positions: &[usize]) -> f64 {
+    let mut sum = 0.;
+    let mut first = 0;
+    for group in positions.chunk_by(|a, b| a / 8 == b / 8) {
+        let mut lanes = [0.; 8];
+        for (&p, &e) in group.iter().zip(&exp[first..]) {
+            lanes[p % 8] = e;
+        }
+        sum += super::exp_sum8(lanes);
+        first += group.len();
+    }
+    sum
 }
 
 // Split complete rows only. A worker with unsuitable FP controls leaves
 // the private planes unpublished; the caller retries the serial path.
 #[cfg(target_arch = "x86_64")]
-fn softmax_heads(r: AttentionSoftmaxRegion<'_>) -> Option<AttentionSoftmaxCompleted> {
+fn softmax_heads(
+    r: AttentionSoftmaxRegion<'_>,
+    positions: Option<&[usize]>,
+) -> Option<AttentionSoftmaxCompleted> {
     use rayon::prelude::*;
     let n = r.scores.len();
     let mut ready = AttentionSoftmaxCompleted {
@@ -428,12 +468,13 @@ fn softmax_heads(r: AttentionSoftmaxRegion<'_>) -> Option<AttentionSoftmaxComple
             written = end;
         };
         // SAFETY: AVX2/FMA and FP controls checked on this worker.
-        *sum = unsafe { source_f32::exp_sum_avx2::<true>(blocks, tail, emit) };
-        (*reciprocal, *inv) = normalizer(*sum).ok()?;
+        let compact = unsafe { source_f32::exp_sum_avx2::<true>(blocks, tail, emit) };
         assert_eq!(written, exp.len());
         assert_eq!(prob.len(), exp.len());
         // SAFETY: emit initialized the full row, in order.
         let exp = unsafe { exp.assume_init_ref() };
+        *sum = positions.map_or(compact, |p| masked_sum(exp, p));
+        (*reciprocal, *inv) = normalizer(*sum).ok()?;
         for (dst, &e) in prob.iter_mut().zip(exp) {
             dst.write(e * *inv);
         }
@@ -446,31 +487,6 @@ fn softmax_heads(r: AttentionSoftmaxRegion<'_>) -> Option<AttentionSoftmaxComple
         ready.probabilities.set_len(n);
     }
     Some(ready)
-}
-
-/// Missing scores contribute zero in their original eight-lane group.
-/// Do not shift later scores or allocate for the full history.
-pub fn source_attention_softmax_at(
-    r: AttentionSoftmaxRegion<'_>,
-    positions: &[usize],
-) -> Result<AttentionSoftmaxCompleted> {
-    check_positions(positions, r.width)?;
-    softmax(r, |row, out| {
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let mut sum = 0.;
-        let mut scores = row.iter();
-        for group in positions.chunk_by(|a, b| a / 8 == b / 8) {
-            let mut lanes = [0.; 8];
-            for &p in group {
-                let e =
-                    super::ggml_source_exp(*scores.next().expect("validated score count") - max);
-                lanes[p % 8] = e;
-                out.push(e);
-            }
-            sum += super::exp_sum8(lanes);
-        }
-        sum
-    })
 }
 
 fn check_positions(positions: &[usize], width: usize) -> Result<()> {
@@ -609,7 +625,7 @@ impl super::GgmlBatch {
         self,
         region: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>,
     ) -> Result<Vec<f32>> {
-        region.compute(|r| self.dense_value(r))
+        region.compute(|r| self.whole_value(r, None))
     }
 
     /// Same dense kernel over the exact finite rows retained by the caller.
@@ -618,17 +634,21 @@ impl super::GgmlBatch {
         region: AttentionValueRegion<'_>,
         values: &KvSlabs,
     ) -> Result<Vec<f32>> {
-        region.compute_retained(values, |r| self.dense_value(r))
+        region.compute_retained(values, |r| self.whole_value(r, None))
     }
 
-    fn dense_value(self, r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>) -> Vec<f32> {
+    fn whole_value(
+        self,
+        r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>,
+        positions: Option<&[usize]>,
+    ) -> Vec<f32> {
         #[cfg(target_arch = "x86_64")]
-        if self.is_vector()
-            && let Some(out) = vector_groups(r)
+        if (self.is_vector() || crate::runtime::current_workers() > 1)
+            && let Some(out) = parallel_groups(r, positions, self.is_vector())
         {
             return out;
         }
-        self.value_dispatch(r, None, 0)
+        self.value_dispatch(r, positions, 0)
     }
 
     /// (Readers, KV heads per pass) for each balanced causal batch.
@@ -867,7 +887,7 @@ impl super::GgmlBatch {
         positions: &[usize],
     ) -> Result<Vec<f32>> {
         check_value_positions(region, positions)?;
-        region.compute_retained(values, |r| self.value_dispatch(r, Some(positions), 0))
+        region.compute_retained(values, |r| self.whole_value(r, Some(positions)))
     }
 
     fn value_dispatch(
@@ -987,9 +1007,13 @@ fn values_grouped_avx2<const HEADS: usize>(
 }
 
 // One reader, four siblings. Split channels, never the token reduction:
-// each task owns all 32 vector lanes and shares every value load.
+// each task owns all reduction lanes and shares every value load.
 #[cfg(target_arch = "x86_64")]
-fn vector_groups(r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>) -> Option<Vec<f32>> {
+fn parallel_groups(
+    r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>,
+    positions: Option<&[usize]>,
+    vector: bool,
+) -> Option<Vec<f32>> {
     use rayon::prelude::*;
     const CHANNELS: usize = 128;
     if !grouped_shape(r, 4, CHANNELS) || !source_f32::avx2_available() {
@@ -1014,7 +1038,15 @@ fn vector_groups(r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>) -> Optio
                         return None;
                     }
                     // SAFETY: checked AVX2, FMA and FP controls on this worker.
-                    let tile = unsafe { vector_tile::<CHANNELS>(r, weights, start + j * CHANNELS) };
+                    let at = start + j * CHANNELS;
+                    let tile = unsafe {
+                        match (positions, vector) {
+                            (None, true) => vector_tile::<CHANNELS>(r, weights, at),
+                            (None, false) => dense_tile::<4, CHANNELS>(r, weights, at),
+                            (Some(p), true) => selected_tile::<CHANNELS, 32>(r, p, weights, at),
+                            (Some(p), false) => selected_tile::<CHANNELS, 8>(r, p, weights, at),
+                        }
+                    };
                     for (dst, src) in [a, b, c, d].into_iter().zip(&tile) {
                         dst.copy_from_slice(src);
                     }
@@ -1022,6 +1054,19 @@ fn vector_groups(r: AttentionValueRegion<'_, impl AsRef<[f32]> + Sync>) -> Optio
                 })
         })?;
     Some(out)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn selected_tile<const C: usize, const LANES: usize>(
+    r: AttentionValueRegion<'_, impl AsRef<[f32]>>,
+    positions: &[usize],
+    weights: [&[f32]; 4],
+    start: usize,
+) -> [[f32; C]; 4] {
+    value_tile::<C, LANES, 4>(r, Some(positions), weights, start, |sums, row, ps| {
+        accumulate_avx2(sums, row, ps);
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1464,6 +1509,56 @@ mod tests {
     }
 
     #[test]
+    fn selected_softmax_preserves_absolute_lanes_across_heads() {
+        let (heads, width) = (8, 4099);
+        let positions: Vec<_> = (0..width).map(|i| i + 4 * (i / 12) + i / 173).collect();
+        let extent = positions[width - 1] + 1;
+        let mut dense = vec![-f32::MAX; heads * extent];
+        let mut scores = Vec::new();
+        for h in 0..heads {
+            for &p in &positions {
+                let x = ((p * 31 + h) % 251) as f32 / 17.;
+                dense[h * extent + p] = x;
+                scores.push(x);
+            }
+        }
+        let r = AttentionSoftmaxRegion {
+            source_identity: SourceIdentity::unbound(),
+            operation: "masked scores",
+            scores: &scores,
+            heads,
+            width,
+        };
+        let expected = source_attention_softmax(AttentionSoftmaxRegion {
+            scores: &dense,
+            width: extent,
+            ..r
+        })
+        .unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for actual in [
+            source_attention_softmax_at(r, &positions),
+            pool.install(|| source_attention_softmax_at(r, &positions)),
+        ] {
+            let actual = actual.unwrap();
+            assert_eq!(actual.sums, expected.sums);
+            for (a, e) in [
+                (&actual.exponentials, &expected.exponentials),
+                (&actual.probabilities, &expected.probabilities),
+            ] {
+                assert!(
+                    a.iter().map(|x| x.to_bits()).eq(e
+                        .chunks_exact(extent)
+                        .flat_map(|row| positions.iter().map(|&p| row[p].to_bits())))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn selected_attention_retains_masked_ggml_lanes() {
         use crate::ops::GgmlBatch;
         // GGML Haswell soft_max_ext and mul_mat on 64 cells, all other
@@ -1715,6 +1810,25 @@ mod tests {
                 kv_heads: r.kv_heads,
                 padded_tokens: r.keys.len().next_multiple_of(256),
             };
+            if width == 256 && siblings == 4 && r.keys.len() == 513 {
+                let positions: Vec<_> = (0..513).map(|p| p + (p / 8) * 3).collect();
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap();
+                for schedule in [batch, GgmlBatch::Vector] {
+                    let serial = schedule.attention_value_at(pv, &positions).unwrap();
+                    let grouped = pool
+                        .install(|| schedule.attention_value_at_retained(pv, &rows, &positions))
+                        .unwrap();
+                    assert!(
+                        serial
+                            .iter()
+                            .map(|x| x.to_bits())
+                            .eq(grouped.iter().map(|x| x.to_bits()))
+                    );
+                }
+            }
             // The same retained slabs use a different reduction at decode.
             let decoded = GgmlBatch::Vector
                 .attention_value_retained(pv, &rows)

@@ -420,10 +420,17 @@ impl Prepared {
         check_cancelled(cancelled)?;
         let host = options.host()?;
         let admission = host.transfer_admission(alias, "native-text")?;
+        // CPU gathers and expert windows reread sparse rows. HIP instead
+        // transfers large contiguous ranges under its bulk chunk limit.
+        #[cfg(all(feature = "hip", target_os = "linux"))]
+        let sparse_reads = options.hip.is_none();
+        #[cfg(not(all(feature = "hip", target_os = "linux")))]
+        let sparse_reads = true;
         let native = crate::prepare::qwen4_from_cache(
             &CacheStore::open_existing(cache)?,
             approved,
             scan_chunk_bytes,
+            sparse_reads,
             &admission,
             cancelled,
         )

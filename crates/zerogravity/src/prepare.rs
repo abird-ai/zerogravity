@@ -297,6 +297,7 @@ pub(crate) fn qwen4_from_cache(
     store: &crate::cache::CacheStore,
     approved: crate::qwen35::qwen4::TextSnapshotIds<'_>,
     scan_chunk_bytes: usize,
+    sparse_reads: bool,
     admission: &crate::cache::TransferAdmission,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<crate::qwen35::qwen4::NativeTokenizer<'static>> {
@@ -310,28 +311,27 @@ pub(crate) fn qwen4_from_cache(
     }
     let weights = store.open_snapshot_descriptors_cancellable(approved.weights, cancelled)?;
     // A subset of the checked manifest total. Sidecars never raise the ceiling.
-    let max_source_bytes = weights
+    let sizes = weights
         .manifest()
         .entries()
         .iter()
         .filter(|entry| entry.role() == FileRole::Weights)
-        .map(|entry| entry.bytes())
-        .sum();
+        .map(|entry| entry.bytes());
+    let max_source_bytes = sizes.clone().sum();
     if max_source_bytes == 0 {
         return Err(Error::Malformed("missing Qwen4 weights".into()));
     }
+    let mut limits = WindowOpenLimits {
+        max_source_bytes,
+        scan_chunk_bytes,
+        ..Default::default()
+    };
+    if sparse_reads && weights.manifest().source_layout().gguf != 0 {
+        limits = limits.prefer_sparse_reads(sizes);
+    }
     let original = store.open_snapshot_cancellable(approved.original, cancelled)?;
     crate::qwen35::qwen4::NativeTokenizer::from_snapshots(
-        &original,
-        &weights,
-        approved,
-        WindowOpenLimits {
-            max_source_bytes,
-            scan_chunk_bytes,
-            ..Default::default()
-        },
-        admission,
-        cancelled,
+        &original, &weights, approved, limits, admission, cancelled,
     )
 }
 

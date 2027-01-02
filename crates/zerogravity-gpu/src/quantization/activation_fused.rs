@@ -131,7 +131,7 @@ impl PreparedBlocks {
     }
 
     /// Native integer-dot consumers need four codes per word and, for
-    /// signed K blocks, the sixteen subgroup sums. Original admission and
+    /// signed K blocks, paired 16-code sums and 32-code sums. Admission and
     /// scratch ownership are unchanged. Never use with a portable consumer.
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
     pub(crate) fn for_packed_dot(mut self, certificate: Option<&Handle>) -> Result<Self> {
@@ -263,7 +263,7 @@ fn prepare_blocks(
     let block = usize::cast_from(CUBE_POS_X);
     let lane = usize::cast_from(UNIT_POS);
     let mut shared = Shared::<[u32]>::new_slice(3usize);
-    let mut block_codes = Shared::<[i32]>::new_slice(if packed_dot { width } else { 32usize });
+    let mut block_codes = Shared::<[i32]>::new_slice(32usize);
     let mut largest = 0u32;
     let mut selected = 0u32;
     let mut flags = 0u32;
@@ -283,15 +283,17 @@ fn prepare_blocks(
             }
         }
         let maximum = plane_max(largest);
-        if largest != maximum {
-            first = u32::cast_from(width);
+        if signed_scale {
+            if largest != maximum {
+                first = u32::cast_from(width);
+            }
+            first = plane_min(first);
+            if lane == 0usize {
+                selected = u32::reinterpret(input[block * width + first as usize]);
+            }
         }
-        first = plane_min(first);
         largest = maximum;
         flags = plane_max(flags);
-        if lane == 0usize {
-            selected = u32::reinterpret(input[block * width + first as usize]);
-        }
     } else if lane == 0usize {
         for at in 0..width {
             let bits = u32::reinterpret(input[block * width + at]);
@@ -337,6 +339,7 @@ fn prepare_blocks(
     sync_cube();
     let inverse_bits = shared[0];
     let inverse = f32::reinterpret(inverse_bits);
+    let mut sum = 0i32;
     for part in 0..width / 32usize {
         let at = part * 32usize + lane;
         let index = block * width + at;
@@ -346,48 +349,46 @@ fn prepare_blocks(
         let bits = u32::reinterpret(round_source(widen_source(x) * widen_source(inverse), sign));
         let code = crate::quantization::activation::quantized_code_bits(bits);
         scaled[index] = f32::reinterpret(bits);
-        if !packed_dot {
-            codes[index] = code;
-        }
-        if packed_dot || !signed_scale {
-            block_codes[at] = code;
-        }
-    }
-    if packed_dot || !signed_scale {
-        sync_cube();
-    }
-    if packed_dot {
-        // One contiguous 8-word Q8_0/Q8_1 or 80-word Q8_K record per block.
-        let words = width / 4usize;
-        let sums = if signed_scale { 16usize } else { 0usize };
-        let offset = block * (words + sums);
-        let stripes = if signed_scale { 2usize } else { 1usize };
-        for stripe in 0..stripes {
-            let group = stripe * 32usize + lane;
-            if group < words {
-                let mut bits = 0u32;
-                #[unroll]
-                for j in 0..4usize {
-                    bits |= (u32::reinterpret(block_codes[group * 4usize + j]) & 255u32)
-                        << u32::cast_from(j * 8usize);
-                }
-                codes[offset + group] = i32::reinterpret(bits);
+        if packed_dot {
+            // One wave owns 32 codes. Lane 4n packs the next word;
+            // lanes 0 and 16 reduce the original signed half sums.
+            let words = width / 4usize;
+            let offset = block * (words + if signed_scale { 16usize } else { 0usize });
+            let byte = u32::reinterpret(code) & 255u32;
+            let pair = byte | (plane_shuffle_xor(byte, 1u32) << 8u32);
+            let packed = pair | (plane_shuffle_xor(pair, 2u32) << 16u32);
+            if lane % 4usize == 0usize {
+                codes[offset + at / 4usize] = i32::reinterpret(packed);
             }
-        }
-        if lane < sums {
-            let mut sum = 0i32;
+            let mut half = code;
             #[unroll]
-            for j in 0..16usize {
-                sum += block_codes[lane * 16usize + j];
+            for step in 0..4usize {
+                half += plane_shuffle_xor(half, 1u32 << u32::cast_from(step));
             }
-            codes[offset + words + lane] = sum;
+            let other = plane_shuffle_xor(half, 16u32);
+            sum = half + other;
+            if signed_scale && lane == 0usize {
+                let halves =
+                    (u32::reinterpret(half) & 65535u32) | (u32::reinterpret(other) << 16u32);
+                codes[offset + words + part] = i32::reinterpret(halves);
+                codes[offset + words + 8usize + part] = sum;
+            }
+        } else {
+            codes[index] = code;
+            if !signed_scale {
+                block_codes[at] = code;
+            }
+        }
+    }
+    if !packed_dot && !signed_scale {
+        sync_cube();
+        if lane == 0usize {
+            for at in 0..32usize {
+                sum += block_codes[at];
+            }
         }
     }
     if !signed_scale && lane == 0usize {
-        let mut sum = 0i32;
-        for at in 0..32usize {
-            sum += block_codes[at];
-        }
         let a = f32::cast_from(sum);
         let d_bits = shared[1];
         let d = f32::reinterpret(d_bits);

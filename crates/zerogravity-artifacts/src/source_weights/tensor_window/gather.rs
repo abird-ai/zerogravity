@@ -271,7 +271,11 @@ impl VerifiedTensorSource {
             values: vec![0.0; count * width],
             _output: output,
         };
-        let mut buffer = Vec::with_capacity(batch_rows * width);
+        let mut buffer = Vec::with_capacity(if projector.is_some() {
+            batch_rows * width
+        } else {
+            0
+        });
         let mut remaining = order.as_slice();
         let mut stream = GatherStream::default();
         let chunk_bytes = self.staging_chunk_bytes() as u64;
@@ -299,15 +303,17 @@ impl VerifiedTensorSource {
                 |row: usize| (base + (row - row_start) as u64 * stride as u64) / chunk_bytes;
             // Plan whole authentication groups before splitting unique rows into
             // batches. Only the CPU decoder or a streaming projector reads them.
-            let groups = selected
-                .chunk_by(|a, b| chunk(a.0) == chunk(b.0))
-                .map(|group| {
-                    let range = group[0].0 - row_start..group[group.len() - 1].0 - row_start + 1;
-                    (range, group.chunk_by(|a, b| a.0 == b.0))
-                });
+            let same_chunk = |a: &RowIndex, b: &RowIndex| chunk(a.0) == chunk(b.0);
+            let range = |group: &[RowIndex]| {
+                group[0].0 - row_start..group[group.len() - 1].0 - row_start + 1
+            };
+            let groups = selected.chunk_by(same_chunk);
             if let Some(projector) = projector {
-                let mut unique = groups.flat_map(|(range, runs)| {
-                    runs.map(move |duplicates| (range.clone(), duplicates))
+                let mut unique = groups.flat_map(|group| {
+                    let range = range(group);
+                    group
+                        .chunk_by(|a, b| a.0 == b.0)
+                        .map(move |duplicates| (range.clone(), duplicates))
                 });
                 let mut ids = [0; DEVICE_BATCH_ROWS];
                 let mut ranges = [const { 0..0 }; DEVICE_BATCH_ROWS];
@@ -347,32 +353,86 @@ impl VerifiedTensorSource {
 
             let kind = matrix.tensor().kind;
             let scale = matrix.lookup_scale();
-            for (range, runs) in groups {
-                let first = row_start + range.start;
-                let window =
-                    self.read_rows_reusing(matrix, range, Some(cancelled), stream.previous)?;
-                for duplicates in runs {
-                    let start = (duplicates[0].0 - first) * stride;
-                    let bytes = &window.as_slice()[start..start + stride];
-                    buffer.clear();
-                    // GGML get_rows then scale, once per unique row. Never fold
-                    // the scalar into block factors or activation arithmetic.
-                    if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
-                        buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
-                    } else {
-                        crate::codecs::decode(kind, bytes, width, &mut buffer)?;
-                        if let Some(scale) = scale {
-                            for v in &mut buffer {
-                                *v *= scale;
-                            }
+            // Sorted destinations can interleave. Share only the final copy;
+            // reads, authentication and one decode per unique row are private.
+            let result = std::sync::Mutex::new(&mut result);
+            let lanes = if selected.len() < 16 {
+                1
+            } else {
+                groups.count() / 8
+            };
+            crate::ssd_extent::source_workers(
+                &self.0.admission,
+                lanes,
+                decoded,
+                |n| {
+                    self.reserve_window_staging(std::iter::repeat_n(
+                        self.staging_chunk_bytes() + stride,
+                        n,
+                    ))
+                    .map(drop)
+                },
+                |lane, lanes| {
+                    // Round partitions down to an authentication boundary. No
+                    // duplicate or crossing row can be assigned to two lanes.
+                    let boundary = |i: usize| {
+                        let at = selected.len() * i / lanes;
+                        if at == 0 || at == selected.len() {
+                            return at;
                         }
+                        let key = chunk(selected[at].0);
+                        selected.partition_point(|r| chunk(r.0) < key)
+                    };
+                    let part = &selected[boundary(lane)..boundary(lane + 1)];
+                    let mut previous = None;
+                    let mut buffer = Vec::with_capacity(width);
+                    for group in part.chunk_by(same_chunk) {
+                        let first = group[0].0;
+                        let window = self.read_rows_reusing(
+                            matrix,
+                            range(group),
+                            Some(cancelled),
+                            previous,
+                        )?;
+                        for duplicates in group.chunk_by(|a, b| a.0 == b.0) {
+                            let start = (duplicates[0].0 - first) * stride;
+                            let bytes = &window.as_slice()[start..start + stride];
+                            decode_row(kind, bytes, width, scale, &mut buffer)?;
+                            result
+                                .lock()
+                                .map_err(|_| Error::State("gather output poisoned".into()))?
+                                .scatter(duplicates, &buffer)?;
+                        }
+                        previous = Some(window);
                     }
-                    result.scatter(duplicates, &buffer)?;
-                }
-                stream.previous = Some(window);
-            }
+                    Ok(())
+                },
+            )?;
         }
         source_not_cancelled(Some(cancelled))?;
         Ok(result)
     }
+}
+
+// GGML get_rows then scale, once per unique row. Never fold the scalar
+// into block factors or activation arithmetic.
+fn decode_row(
+    kind: StoredTensorEncoding,
+    bytes: &[u8],
+    width: usize,
+    scale: Option<f32>,
+    buffer: &mut Vec<f32>,
+) -> Result<()> {
+    buffer.clear();
+    if let (StoredTensorEncoding::F8E4M3, Some(scale)) = (kind, scale) {
+        buffer.extend(crate::codecs::scaled_e4m3fn(bytes, scale));
+    } else {
+        crate::codecs::decode(kind, bytes, width, buffer)?;
+        if let Some(scale) = scale {
+            for v in buffer {
+                *v *= scale;
+            }
+        }
+    }
+    Ok(())
 }

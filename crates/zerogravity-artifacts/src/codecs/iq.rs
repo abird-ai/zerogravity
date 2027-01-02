@@ -99,22 +99,69 @@ fn word(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
 
+/// Keep the four 11-bit indices together for backends with native gathers.
+pub trait Ternary<const N: usize>: Grid<N> {
+    fn lookup(
+        w: &[u8; N],
+        g: usize,
+        gather: impl FnOnce(&[[i8; 8]; 2048], [u32; 4]) -> [[i8; 8]; 4],
+    ) -> Group;
+}
+
+#[inline]
+fn entries(table: &[[i8; 8]; 2048], indices: [u32; 4]) -> [[i8; 8]; 4] {
+    indices.map(|i| table[i as usize])
+}
+
+#[inline]
+fn indices<const STEP: usize>(low: &[u8], meta: u16) -> [u32; 4] {
+    std::array::from_fn(|j| {
+        let hi = (u32::from(meta) >> (STEP * j)) & 7;
+        u32::from(low[j]) | (hi << 8)
+    })
+}
+
 impl Grid<50> for Iq1S {
     const CORRECTION: Correction = Correction::PerBlock;
     #[inline]
     fn packed_group(w: &[u8; 50], g: usize) -> (Group, [u8; 4]) {
-        let meta = word(w, 34 + 2 * g);
-        let codes = std::array::from_fn(|j| {
-            let hi = usize::from((meta >> (3 * j)) & 7);
-            IQ1S[usize::from(w[2 + 4 * g + j]) | (hi << 8)]
-        });
+        (Self::lookup(w, g, entries), [0; 4])
+    }
+}
+
+impl Iq1S {
+    /// Low index bytes and one little-endian control word per group.
+    #[inline]
+    pub fn parts(w: &[u8; 50]) -> (&[u8; 32], &[u8; 16]) {
+        (w[2..].first_chunk().unwrap(), w.last_chunk().unwrap())
+    }
+}
+
+impl Ternary<50> for Iq1S {
+    #[inline(always)]
+    fn lookup(
+        w: &[u8; 50],
+        g: usize,
+        gather: impl FnOnce(&[[i8; 8]; 2048], [u32; 4]) -> [[i8; 8]; 4],
+    ) -> Group {
+        let (low, controls) = Self::parts(w);
+        let meta = word(controls, 2 * g);
+        Group {
+            codes: gather(&IQ1S, indices::<3>(&low[4 * g..], meta)),
+            scales: [odd(((meta >> 12) & 7) as u8); 2],
+            shifts: [shift(meta & 0x8000 != 0); 4],
+        }
+    }
+}
+
+impl Iq1M {
+    /// Low indices, high indices with shift flags, and packed scale words.
+    #[inline]
+    pub fn parts(w: &[u8; 56]) -> (&[u8; 32], &[u8; 16], &[u8; 8]) {
         (
-            Group {
-                codes,
-                scales: [odd(((meta >> 12) & 7) as u8); 2],
-                shifts: [shift(meta & 0x8000 != 0); 4],
-            },
-            [0; 4],
+            w.first_chunk().unwrap(),
+            w[32..].first_chunk().unwrap(),
+            w.last_chunk().unwrap(),
         )
     }
 }
@@ -130,21 +177,25 @@ impl Grid<56> for Iq1M {
     }
     #[inline]
     fn packed_group(w: &[u8; 56], g: usize) -> (Group, [u8; 4]) {
-        let bits = word(w, 48 + 2 * (g / 2)) >> (6 * (g % 2));
-        let meta = word(w, 32 + 2 * g);
-        let codes = std::array::from_fn(|j| {
-            let hi = usize::from((meta >> (4 * j)) & 7);
-            IQ1S[usize::from(w[4 * g + j]) | (hi << 8)]
-        });
-        let shifts = std::array::from_fn(|j| shift(meta & (8 << (4 * j)) != 0));
-        (
-            Group {
-                codes,
-                scales: [odd((bits & 7) as u8), odd(((bits >> 3) & 7) as u8)],
-                shifts,
-            },
-            [0; 4],
-        )
+        (Self::lookup(w, g, entries), [0; 4])
+    }
+}
+
+impl Ternary<56> for Iq1M {
+    #[inline(always)]
+    fn lookup(
+        w: &[u8; 56],
+        g: usize,
+        gather: impl FnOnce(&[[i8; 8]; 2048], [u32; 4]) -> [[i8; 8]; 4],
+    ) -> Group {
+        let (low, controls, scales) = Self::parts(w);
+        let bits = word(scales, 2 * (g / 2)) >> (6 * (g % 2));
+        let meta = word(controls, 2 * g);
+        Group {
+            codes: gather(&IQ1S, indices::<4>(&low[4 * g..], meta)),
+            scales: [odd((bits & 7) as u8), odd(((bits >> 3) & 7) as u8)],
+            shifts: std::array::from_fn(|j| shift(meta & (8 << (4 * j)) != 0)),
+        }
     }
 }
 
@@ -170,14 +221,28 @@ fn pair(a: [i8; 4], b: [i8; 4]) -> [i8; 8] {
     [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
 }
 
+/// Four sign bytes and the common odd scale of an XXS group.
+#[inline]
+fn xxs_control(bits: u32) -> ([u8; 4], i16) {
+    // Expand four seven-bit masks in parallel. Only bit zero of each
+    // byte is used after the parity fold, so adjacent bytes cannot mix.
+    let low = (bits & 0x7f)
+        | ((bits << 1) & 0x7f00)
+        | ((bits << 2) & 0x7f0000)
+        | ((bits << 3) & 0x7f000000);
+    let p = low ^ (low >> 4);
+    let p = p ^ (p >> 2);
+    let signs = (low | (((p ^ (p >> 1)) & 0x01010101) << 7)).to_le_bytes();
+    (signs, odd((bits >> 28) as u8))
+}
+
 #[inline]
 fn xxs(meta: &[u8], grid: impl Fn(usize) -> [i8; 8]) -> (Group, [u8; 4]) {
-    let bits = u32::from_le_bytes(*meta.first_chunk().unwrap());
-    let signs = std::array::from_fn(|j| even_signs((bits >> (7 * j)) as u8));
+    let (signs, scale) = xxs_control(u32::from_le_bytes(*meta.first_chunk().unwrap()));
     (
         Group {
             codes: std::array::from_fn(grid),
-            scales: [odd((bits >> 28) as u8); 2],
+            scales: [scale; 2],
             shifts: [0; 4],
         },
         signs,

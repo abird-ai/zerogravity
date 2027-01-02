@@ -7,7 +7,7 @@ use crate::{
         activation::{ActivationLayout, PARAMETER_WORDS},
         activation_fused::{BlockBindings, MAX_PACKED_ROWS, PreparedBlocks},
     },
-    resident_leases::{ResidentInitialization, ResidentLease},
+    resident_leases::ResidentLease,
     resident_program::checked_sum,
 };
 use cubecl::{
@@ -91,6 +91,22 @@ impl Plan {
         })
     }
 
+    fn shares_pack(self, first: Self) -> bool {
+        self.n == first.n
+            && matches!((self.layout, first.layout),
+            (Some(a), Some(b)) if a.activation == b.activation)
+    }
+
+    /// Siblings write independent outputs and row certificates but the
+    /// first projection owns the common block pack and its certificate.
+    pub(super) fn scratch_after(self, first: Self) -> usize {
+        if self.shares_pack(first) {
+            8 * self.n * self.rows
+        } else {
+            self.scratch
+        }
+    }
+
     /// Decode static factors only after host admission, before any upload.
     pub(super) fn prepare<'a>(
         self,
@@ -130,23 +146,31 @@ pub(super) struct Upload<'a> {
     starts: Vec<usize>,
 }
 
-struct Packed {
-    layout: ActivationLayout,
-    scales: Handle,
-    bias: Handle,
+#[derive(Clone)]
+struct PackedInput {
     parameters: Handle,
     scaled: Handle,
     codes: Handle,
     blocks: ResidentLease,
+}
+
+struct Packed {
+    layout: ActivationLayout,
+    scales: Handle,
+    bias: Handle,
+    input: PackedInput,
+    reused: bool,
     rows: ResidentLease,
 }
 
 pub(super) struct Bound {
+    half: HalfLayout,
     plan: Plan,
     weight: Handle,
     input: Handle,
     starts: Vec<usize>,
     pub output: ResidentLease,
+    target: Handle,
     packed: Option<Packed>,
 }
 
@@ -190,13 +214,61 @@ impl Upload<'_> {
     /// The caller binds the input once, including when a prior Write produces it.
     pub(super) fn bind(
         &self,
-        init: &mut ResidentInitialization<'_>,
+        turn: &mut physical::Turn<'_>,
         accesses: &mut Vec<(ResidentLease, DeviceAccess)>,
         input: &ResidentLease,
     ) -> Result<Bound> {
+        let output = turn.allocate_empty(self.output_bytes(), BufferRole::Scratch)?;
+        accesses.push((output.clone(), DeviceAccess::Write));
+        self.bind_into(turn, accesses, input, &output, 0)
+    }
+
+    /// Same input, ordered after `first` in the same flight and sticky word.
+    pub(super) fn bind_sibling(
+        &self,
+        turn: &mut physical::Turn<'_>,
+        accesses: &mut Vec<(ResidentLease, DeviceAccess)>,
+        first: &Bound,
+    ) -> Result<Bound> {
+        let output = turn.allocate_empty(self.output_bytes(), BufferRole::Scratch)?;
+        accesses.push((output.clone(), DeviceAccess::Write));
+        let shared = self
+            .plan
+            .shares_pack(first.plan)
+            .then(|| &first.packed.as_ref().expect("packed sibling").input);
+        self.bind_target(turn, accesses, first.input.clone(), &output, 0, shared)
+    }
+
+    pub(super) fn output_bytes(&self) -> usize {
+        4 * self.plan.rows * self.plan.n
+    }
+
+    /// An exact subrange of a caller-owned write. The enclosing flight
+    /// submits the parent once and assigns non-overlapping producer ranges.
+    pub(super) fn bind_into(
+        &self,
+        turn: &mut physical::Turn<'_>,
+        accesses: &mut Vec<(ResidentLease, DeviceAccess)>,
+        input: &ResidentLease,
+        output: &ResidentLease,
+        offset: usize,
+    ) -> Result<Bound> {
+        self.bind_target(turn, accesses, input.handle(), output, offset, None)
+    }
+
+    fn bind_target(
+        &self,
+        turn: &mut physical::Turn<'_>,
+        accesses: &mut Vec<(ResidentLease, DeviceAccess)>,
+        input: Handle,
+        output: &ResidentLease,
+        offset: usize,
+        shared: Option<&PackedInput>,
+    ) -> Result<Bound> {
         use BufferRole::{ImmutableWeights, Scratch};
-        use DeviceAccess::{Read, Write};
+        use DeviceAccess::Write;
         let plan = self.plan;
+        let target = output.view(offset, self.output_bytes())?;
         let (weight, factors) = match self.data {
             Operand::Resident(pages, first) => {
                 let last = first + self.starts.iter().max().copied().unwrap_or(0);
@@ -204,9 +276,9 @@ impl Upload<'_> {
             }
             Operand::Window(raw) => {
                 let mut upload = |bytes: &[u8]| -> Result<_> {
-                    let lease = init.upload_bytes(bytes, ImmutableWeights)?;
+                    let lease = turn.upload_bytes(bytes, ImmutableWeights)?;
                     let handle = lease.handle();
-                    accesses.push((lease, Read));
+                    accesses.push((lease, Write));
                     Ok(handle)
                 };
                 let weight = upload(self.converted.as_ref().map_or(raw, |(_, v)| v.as_slice()))?;
@@ -227,7 +299,6 @@ impl Upload<'_> {
                 (weight, factors)
             }
         };
-        let output = init.allocate_empty(4 * plan.rows * plan.n, Scratch)?;
         let packed = if let Some(layout) = plan.layout {
             let [scales, bias] =
                 factors.ok_or_else(|| Error::State("missing resident factors".into()))?;
@@ -236,29 +307,43 @@ impl Upload<'_> {
                 accesses.push((lease, access));
                 handle
             };
-            let mut scratch = |words| init.allocate_empty(words * plan.n * 4, Scratch);
-            let packed = Packed {
+            let scratch = |words| turn.allocate_empty(words * plan.n * 4, Scratch);
+            let input = if let Some(shared) = shared {
+                shared.clone()
+            } else {
+                let input = PackedInput {
+                    parameters: bind(scratch(layout.blocks * PARAMETER_WORDS)?, Write),
+                    scaled: bind(scratch(plan.columns)?, Write),
+                    codes: bind(scratch(plan.columns)?, Write),
+                    blocks: scratch(layout.blocks)?,
+                };
+                accesses.push((input.blocks.clone(), Write));
+                input
+            };
+            let rows = scratch(plan.rows)?;
+            accesses.push((rows.clone(), Write));
+            Some(Packed {
                 layout,
                 scales,
                 bias,
-                parameters: bind(scratch(layout.blocks * PARAMETER_WORDS)?, Write),
-                scaled: bind(scratch(plan.columns)?, Write),
-                codes: bind(scratch(plan.columns)?, Write),
-                blocks: scratch(layout.blocks)?,
-                rows: scratch(plan.rows)?,
-            };
-            accesses.extend([(packed.blocks.clone(), Write), (packed.rows.clone(), Write)]);
-            Some(packed)
+                input,
+                reused: shared.is_some(),
+                rows,
+            })
         } else {
             None
         };
-        accesses.push((output.clone(), Write));
         Ok(Bound {
+            half: match self.data {
+                Operand::Resident(pages, _) => pages.half,
+                Operand::Window(_) => HalfLayout::Rows,
+            },
             plan,
             weight,
-            input: input.handle(),
+            input,
             starts: self.starts.clone(),
-            output,
+            output: output.clone(),
+            target,
             packed,
         })
     }
@@ -299,22 +384,28 @@ impl Bound {
             Validation::Final(word) => self.packed.is_some().then_some(word),
             Validation::Intermediate(word) => Some(word),
         };
-        let output = self.output.handle();
+        let output = self.target.clone();
         let packed = if let Some(p) = &self.packed {
             let certificate = status.filter(|_| packed_certificate_available(client));
-            let pack = PreparedBlocks::prepare(
-                client,
-                &p.layout,
-                n,
-                &BlockBindings {
-                    input: &self.input,
-                    parameters: &p.parameters,
-                    scaled: &p.scaled,
-                    codes: &p.codes,
-                    block_status: &p.blocks.handle(),
-                },
-            )?
-            .for_packed_dot(certificate)?;
+            let pack = if p.reused {
+                None
+            } else {
+                Some(
+                    PreparedBlocks::prepare(
+                        client,
+                        &p.layout,
+                        n,
+                        &BlockBindings {
+                            input: &self.input,
+                            parameters: &p.input.parameters,
+                            scaled: &p.input.scaled,
+                            codes: &p.input.codes,
+                            block_status: &p.input.blocks.handle(),
+                        },
+                    )?
+                    .for_packed_dot(certificate)?,
+                )
+            };
             let dot = PackedRows::prepare_mapped(
                 client,
                 &p.layout,
@@ -323,8 +414,8 @@ impl Bound {
                     &self.weight,
                     &p.scales,
                     &p.bias,
-                    &p.parameters,
-                    &p.codes,
+                    &p.input.parameters,
+                    &p.input.codes,
                     &output,
                     &p.rows.handle(),
                 ],
@@ -338,7 +429,7 @@ impl Bound {
         let half = if matches!(kind, Scalar(ScalarDType::Bf16 | ScalarDType::F16)) {
             Some(HalfRows::prepare(
                 client,
-                kind,
+                (kind, self.half),
                 columns,
                 rows,
                 n,
@@ -350,7 +441,9 @@ impl Bound {
         };
         Ok(move || {
             if let Some((pack, dot)) = packed {
-                pack.launch(client)?;
+                if let Some(pack) = pack {
+                    pack.launch(client)?;
+                }
                 dot.launch(client)?;
                 if dot.certifies_output() {
                     return Ok(());
@@ -390,34 +483,31 @@ impl Bound {
         // The selector bounds the full certificate extent and grid.
         unsafe {
             if let Some(p) = &self.packed {
-                let blocks = p.layout.blocks * self.plan.n;
-                // Exact coverage even for a sub-wave plane: the unchecked
-                // merge need not short-circuit its status load on excess lanes.
-                let lanes = 1u32 << blocks.trailing_zeros().min(5);
-                crate::resident_bindings::merge_status::launch_unchecked(
-                    client,
-                    CubeCount::Static(blocks as u32 / lanes, 1, 1),
-                    CubeDim::new_1d(lanes),
-                    arg(&p.blocks.handle(), blocks),
-                    arg(status, 1),
-                    blocks,
-                );
+                if !p.reused {
+                    let blocks = p.layout.blocks * self.plan.n;
+                    // Exact coverage even for a sub-wave plane: the unchecked
+                    // merge need not short-circuit its status load on excess lanes.
+                    let lanes = 1u32 << blocks.trailing_zeros().min(5);
+                    crate::resident_bindings::merge_status::launch_unchecked(
+                        client,
+                        CubeCount::Static(blocks as u32 / lanes, 1, 1),
+                        CubeDim::new_1d(lanes),
+                        arg(&p.input.blocks.handle(), blocks),
+                        arg(status, 1),
+                        blocks,
+                    );
+                }
                 crate::resident_bindings::merge_packed_rows::launch_unchecked(
                     client,
                     grid(words),
                     threads(),
                     arg(&p.rows.handle(), words),
-                    arg(&self.output.handle(), words),
+                    arg(&self.target, words),
                     arg(status, 1),
                     words,
                 );
             } else {
-                super::super::ResidentProgram::certify_plane(
-                    client,
-                    &self.output.handle(),
-                    words,
-                    status,
-                );
+                super::super::ResidentProgram::certify_plane(client, &self.target, words, status);
             }
         }
     }
@@ -453,18 +543,17 @@ impl HipWindowProjector {
         let upload = plan.prepare(&self.source, name, data)?;
         let values = self
             .with_weight_slot(plan.weights, scratch, cancelled, async {
-                let mut init = self.initialize(0, &host)?;
-                let input = init.upload_bytes(f32::as_bytes(x), BufferRole::Scratch)?;
-                let mut accesses = vec![(input.clone(), DeviceAccess::Read)];
-                let dot = upload.bind(&mut init, &mut accesses, &input)?;
+                let mut turn = self.turn(0, &host);
+                let input = turn.upload_bytes(f32::as_bytes(x), BufferRole::Scratch)?;
+                let mut accesses = vec![(input.clone(), DeviceAccess::Write)];
+                let dot = upload.bind(&mut turn, &mut accesses, &input)?;
                 let status = if compact {
-                    let word = init.upload_zeroed(4, BufferRole::Scratch)?;
+                    let word = turn.upload_zeroed(4, BufferRole::Scratch)?;
                     accesses.push((word.clone(), DeviceAccess::Write));
                     Some(word)
                 } else {
                     None
                 };
-                self.settle(init, accesses.iter().map(|(l, _)| l)).await?;
                 active(cancelled)?;
                 let output = &dot.output;
                 let values = output.readback(0, output.bytes())?;
@@ -478,7 +567,7 @@ impl HipWindowProjector {
                 } else {
                     let mut back = vec![values];
                     if let Some(p) = &dot.packed {
-                        for flags in [&p.blocks, &p.rows] {
+                        for flags in [&p.input.blocks, &p.rows] {
                             back.push(flags.readback(0, flags.bytes())?);
                         }
                     }
@@ -486,7 +575,7 @@ impl HipWindowProjector {
                 };
                 let launch = dot.prepare(client, validation)?;
                 active(cancelled)?;
-                let flight = self.arm(0, &accesses, &host)?;
+                let flight = turn.arm(&accesses)?;
                 launch()?;
                 #[cfg(all(test, feature = "hardware-abort-probe"))]
                 if self.interrupt_after_launch.swap(false, Ordering::AcqRel) {

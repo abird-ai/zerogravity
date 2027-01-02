@@ -211,6 +211,10 @@ pub(crate) fn load_gpu_router_checked(
             block_on(resident.tensor_source_description()).map_err(ServiceError::inference)?;
         let metadata = adapter_metadata::<Model>(&host, alias, "gpu-model-adapter")?;
         Ok(Arc::new(Model {
+            prompt_rows: resident
+                .prompt_tile_rows()
+                .unwrap_or(32)
+                .clamp(32, prompt_limit(backend, profile.active)),
             resident: Mutex::new(Some(resident)),
             source: source_identity,
             execution,

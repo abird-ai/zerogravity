@@ -20,6 +20,7 @@ use zerogravity_core::encoding::StoredTensorEncoding;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
 
 const METADATA_BASE: u64 = 8 * 1024 * 1024;
+const METADATA_PER_CHUNK: u64 = 512;
 const MAX_METADATA: u64 = 128 * 1024 * 1024;
 const MAX_OPERATOR_BYTES: usize = 32 * 1024 * 1024;
 mod backend_workspace;
@@ -172,6 +173,26 @@ pub struct ParameterWindow {
 }
 
 impl WindowOpenLimits {
+    /// Prefer finer authentication for sparse reads when all shard manifests
+    /// fit and at least a quarter of the budget remains for other metadata.
+    /// Normal source admission still precedes any scan.
+    pub fn prefer_sparse_reads(mut self, sizes: impl Iterator<Item = u64> + Clone) -> Self {
+        for bytes in [128 << 10, 256 << 10] {
+            if bytes >= self.scan_chunk_bytes {
+                break;
+            }
+            let chunks = sizes.clone().try_fold(0u64, |total, size| {
+                let (count, _) = ExtentSource::scan_geometry(size, bytes).ok()?;
+                total.checked_add(count as u64)
+            });
+            if chunks.is_some_and(|n| n <= self.max_metadata_bytes / 4 * 3 / METADATA_PER_CHUNK) {
+                self.scan_chunk_bytes = bytes;
+                break;
+            }
+        }
+        self
+    }
+
     fn admit(
         self,
         sizes: impl ExactSizeIterator<Item = u64>,
@@ -230,7 +251,7 @@ impl WindowOpenLimits {
             * 4;
         let metadata_baseline = METADATA_BASE
             .checked_add(index_bytes as u64 * 16)
-            .and_then(|n| n.checked_add(chunk_count * 512))
+            .and_then(|n| n.checked_add(chunk_count * METADATA_PER_CHUNK))
             .and_then(|n| n.checked_add(carried))
             .and_then(|n| n.checked_add(admission_labels))
             .ok_or_else(|| Error::Limit("window metadata envelope overflow".into()))?;
@@ -1842,6 +1863,19 @@ impl WindowSwiGlu<'_> {
     pub const MAX_CHAINS: usize = 128;
 }
 
+/// Consume grouped down projections in token/rank order, without requiring
+/// host materialization. `order[token * ranks + rank]` selects a row of the
+/// concatenated chain outputs; weights are already in reduction order.
+#[derive(Clone, Copy)]
+pub struct WindowRankedSum<'a> {
+    pub width: usize,
+    pub ranks: usize,
+    pub order: &'a [usize],
+    pub weights: &'a [f32],
+    pub shared: &'a [f32],
+    pub gate: &'a [f32],
+}
+
 /// Synchronous source-arithmetic operators over authenticated operands.
 /// Caller admits the token-major input and output; the backend pays for
 /// staging and scratch and drains every submitted operation before return.
@@ -1921,6 +1955,20 @@ pub trait WindowProjector: Send + Sync {
         _jobs: &[WindowSwiGlu<'_>],
         _cancelled: &AtomicBool,
     ) -> Result<Option<Vec<Vec<f32>>>> {
+        Ok(None)
+    }
+    /// Preferred whole-token span for a grouped reduction, zero for separate operations.
+    fn ranked_rows(&self, _ranks: usize) -> usize {
+        0
+    }
+    /// Ordered weighted sum plus sigmoid(gate) * shared. Same admission and
+    /// retry rules as `try_swiglu_batch`; only the reduced result is returned.
+    fn try_swiglu_ranked(
+        &self,
+        _jobs: &[WindowSwiGlu<'_>],
+        _sum: WindowRankedSum<'_>,
+        _cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<f32>>> {
         Ok(None)
     }
     /// Per token: down(SiLU(gate(input)) * up(input)) on contiguous input rows.

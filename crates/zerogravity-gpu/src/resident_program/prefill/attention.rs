@@ -6,6 +6,8 @@ use crate::hip::ordered_attention::F32Layout;
 // No projection pack survives the append. Reuse three disjoint scratch
 // planes for dots, scores and probabilities across all layers and widths.
 const PLANES: Range<usize> = 1..4;
+// Keep the existing long-context scratch ceiling even on wider projections.
+const STRIPE: usize = 32;
 
 /// Keep the original smaller tiles usable without attention, but don't
 /// replace them with a larger tile that drops a closed attention span.
@@ -16,7 +18,7 @@ pub(super) fn select(
     fits: impl Fn(&[usize; 5]) -> bool,
 ) -> bool {
     let hw = &client.properties().hardware;
-    let rows = schedule.rows;
+    let rows = schedule.rows.min(STRIPE);
     if hw.max_bindings < 10 || hw.max_cube_count.2 < rows as u32 {
         return rows <= BASE_TILE_ROWS;
     }
@@ -56,7 +58,7 @@ pub(super) fn bind(
     for attention in schedule.spans.iter().filter_map(|s| s.attention.as_ref()) {
         for (id, buffer) in attention.planes.into_iter().zip(scratch) {
             let value = &mut wide[id.0 as usize];
-            let n = value.elements * rows;
+            let n = value.elements * rows.min(STRIPE);
             *value = DeviceBuffer::new(physical_layout::subview(buffer, 0, bytes(n, 4)?)?, n);
         }
     }
@@ -109,14 +111,33 @@ impl ResidentProgram {
                     &self.status,
                 ],
             )?;
-            layout.attend(
-                client,
-                attention.scale,
-                [query, next_k, next_v],
-                [dots, scores, probabilities, handle(attention.output)],
-                &self.status,
-            )?;
+            // The entire KV suffix is available, but each query reads only
+            // its causal prefix. Recycle the same bounded planes in order.
+            let stripe = rows.min(STRIPE);
+            let heads = attention.geometry.query_heads;
+            let vector_bytes = heads * attention.geometry.width * 4;
+            for offset in (0..rows).step_by(stripe) {
+                let first = valid + offset;
+                let pitch = (first + stripe - 1).next_multiple_of(KV_PADDING);
+                let band =
+                    F32Layout::dense_pitch(attention.geometry, capacity, first, stripe, pitch)?;
+                let vector =
+                    |h| physical_layout::subview(h, offset * vector_bytes, stripe * vector_bytes);
+                let plane = |h| physical_layout::subview(h, 0, stripe * heads * pitch * 4);
+                band.attend(
+                    client,
+                    attention.scale,
+                    [&vector(query)?, next_k, next_v],
+                    [
+                        &plane(dots)?,
+                        &plane(scores)?,
+                        &plane(probabilities)?,
+                        &vector(handle(attention.output))?,
+                    ],
+                    &self.status,
+                )?;
+            }
         }
-        Ok(4)
+        Ok(1 + 3 * rows.div_ceil(STRIPE))
     }
 }

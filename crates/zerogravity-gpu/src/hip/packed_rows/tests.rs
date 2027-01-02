@@ -54,16 +54,29 @@ fn hip_packed_input_rows() -> Result<()> {
             for inputs in [32, 16, 3, 2, 1] {
                 compare(&service, kind, inputs, None).await?;
             }
+            if Dot(scheme).matrix() {
+                compare(&service, kind, 64, None).await?;
+            }
+            if matches!(scheme, QuantScheme::Q8_0 | QuantScheme::Iq4Nl) {
+                compare(&service, kind, 96, None).await?;
+                compare(&service, kind, 128, None).await?;
+            }
             if scheme == QuantScheme::Q8_0 {
+                compare(&service, kind, 96, Some(f32::MAX)).await?;
+                compare(&service, kind, 128, Some(f32::MAX)).await?;
                 // A nonfinite input need not corrupt the dot. An overflowing
                 // half scale must also flag the nonfinite result.
                 compare(&service, kind, 16, Some(f32::NAN)).await?;
                 compare(&service, kind, 16, Some(f32::MAX)).await?;
                 compare(&service, kind, 32, Some(f32::NAN)).await?;
+                compare(&service, kind, 32, Some(f32::MAX)).await?;
+                compare(&service, kind, 48, None).await?;
+                compare(&service, kind, 64, None).await?;
             } else if scheme == QuantScheme::Q2K {
                 // Finite Q8_K scale; only its product with a weight overflows.
                 compare(&service, kind, 16, Some(f32::MAX / 4.)).await?;
                 compare(&service, kind, 32, Some(f32::MAX / 4.)).await?;
+                compare(&service, kind, 64, Some(f32::MAX / 4.)).await?;
             }
             assert_eq!(service.resident_bytes()?, 0);
             assert_eq!(service.pending_events()?, 0);
@@ -85,12 +98,33 @@ async fn compare(
     // Odd block strides and partial final waves; Q8 also exercises two
     // complete four-block groups in one cooperative wave.
     let (width, stride) = kind.block();
-    let rows = if kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0) {
+    let rows = if inputs == 128 {
+        if fault.is_some() { 32 } else { 64 }
+    } else if inputs == 96 {
+        16
+    } else if kind == StoredTensorEncoding::Quantized(QuantScheme::Q4_0) {
         24
+    } else if kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
+        // Partial final workgroups with eight, four, two and one channel per wave.
+        match inputs {
+            32 => 24,
+            48 => 18,
+            64 => 20,
+            _ => 19,
+        }
+    } else if inputs == 64 {
+        64
+    } else if inputs == 32 {
+        // Full multi-channel panels with a partial final workgroup.
+        20
     } else {
         19
     };
-    let blocks = if inputs >= 16 && kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
+    let blocks = if inputs == 128 {
+        12
+    } else if inputs == 96 {
+        16
+    } else if inputs >= 16 && kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
         8
     } else {
         3
@@ -277,6 +311,21 @@ async fn compare(
     };
     assert!(bind(&writes[4].handle()).is_err());
     let dot = bind(&writes[5].handle())?;
+    if inputs == 64 && dot.kernel.dot.matrix() {
+        assert_eq!(dot.grid, [1, 2]);
+    } else if inputs == 96 {
+        assert_eq!(dot.grid, [3, 1]);
+    } else if inputs == 128 {
+        assert_eq!(dot.kernel.columns, 64);
+        assert_eq!(
+            dot.kernel.channels,
+            if kind == StoredTensorEncoding::Quantized(QuantScheme::Q8_0) {
+                32
+            } else {
+                16
+            }
+        );
+    }
     let accesses = reads
         .iter()
         .map(|l| (l.clone(), DeviceAccess::Read))

@@ -11,12 +11,12 @@ use super::{
 };
 use std::borrow::Cow;
 use zerogravity_artifacts::source_weights::{
-    VerifiedExperts, VerifiedMatrix, VerifiedParameter, WindowSwiGlu,
+    VerifiedExperts, VerifiedMatrix, VerifiedParameter, WindowRankedSum, WindowSwiGlu,
 };
 use zerogravity_core::accelerator::{MatVecRegion, WindowTransform};
 use zerogravity_cpu::ops::{
     ExpertGroup, GgmlBatch, ggml_source_exp_sum, grouped_expert_dispatch_bytes,
-    ranked_expert_batches, top_k, try_grouped_experts_tiled,
+    ranked_expert_batches, top_k, try_grouped_experts_tiled, try_parallel_experts,
 };
 
 type ExpertPlanes = (Projection, Option<Projection>, Projection);
@@ -178,14 +178,21 @@ impl Experts {
                         .map(|x| route(ggml, x, k));
                     // This tile is the complete logical operation, so the
                     // selected row count is also the expert's reduction size.
-                    try_grouped_experts_tiled(
-                        &input,
-                        k,
-                        routes,
-                        tile,
-                        tiles.expert_workspace,
-                        |id, selected| self.project_group(rows, c, id, selected, selected.len()),
-                    )?
+                    let project = |id, selected: &[&[f32]]| {
+                        self.project_group(rows, c, id, selected, selected.len())
+                    };
+                    if tiles.parallel_experts {
+                        try_parallel_experts(&input, k, routes, tiles.expert_workspace, project)?
+                    } else {
+                        try_grouped_experts_tiled(
+                            &input,
+                            k,
+                            routes,
+                            tile,
+                            tiles.expert_workspace,
+                            project,
+                        )?
+                    }
                     .ok_or_else(|| Error::Limit("Qwen4 ranked expert workspace".into()))?
                 };
                 self.add_shared(rows, &input, hidden, &mut result)?;
@@ -305,30 +312,96 @@ impl Experts {
             rows.cancelled,
         )?;
         drop(logits);
-        let routes = choices
-            .chunks_exact(k)
-            .map(|row| projected_route(row, experts));
-        let mut ranked = zeros(words)?;
-        let mut weights = zeros(slots)?;
-        ranked_expert_batches::<{ WindowSwiGlu::MAX_CHAINS }, _>(input, k, routes, |groups| {
-            self.project_batches(rows, c, projector, groups, &mut ranked, &mut weights)
-        })?;
-        drop(choices);
-
         let (shared, gate) = self.project_shared(rows, input, hidden)?;
+        if shared.len() != input.len() || gate.len() != tokens {
+            return Err(Error::State("invalid shared expert output".into()));
+        }
+        let width = c.hidden_size as usize;
         let mut output = vec![f32::NAN; input.len()];
-        projector.transform(
-            WindowTransform::RankedSum {
-                width: c.hidden_size as usize,
-                ranks: k,
-                rows: &ranked,
-                weights: &weights,
-                shared: &shared,
-                gate: &gate,
-                output: &mut output,
-            },
-            rows.cancelled,
-        )?;
+        // A ranked flight needs every expert of every selected token. Tile
+        // only on token boundaries; streamed chains keep the full grouping.
+        let span = projector
+            .ranked_rows(k)
+            .min(tokens)
+            .min(WindowSwiGlu::MAX_CHAINS / k);
+        let tile = if span == 0 { tokens } else { span };
+        for (i, dst) in output.chunks_mut(tile * width).enumerate() {
+            let first = i * tile;
+            let count = dst.len() / width;
+            let range = first * width..first * width + dst.len();
+            let routes = choices[first * k..][..count * k]
+                .chunks_exact(k)
+                .map(|row| projected_route(row, experts));
+            let shared = &shared[range.clone()];
+            let gate = &gate[first..][..count];
+            let mut weights = zeros(count * k)?;
+            let mut ranked = None;
+            ranked_expert_batches::<{ WindowSwiGlu::MAX_CHAINS }, _>(
+                &input[range],
+                k,
+                routes,
+                |groups| {
+                    if span != 0 {
+                        let mut order = [0; WindowSwiGlu::MAX_CHAINS];
+                        let order = &mut order[..count * k];
+                        for (row, (slot, weight)) in
+                            groups.iter().flat_map(|g| g.destinations()).enumerate()
+                        {
+                            order[slot] = row;
+                            weights[slot] = weight;
+                        }
+                        let sum = WindowRankedSum {
+                            width,
+                            ranks: k,
+                            order,
+                            weights: &weights,
+                            shared,
+                            gate,
+                        };
+                        if self.with_jobs(rows, c, groups, |jobs| {
+                            let Some(reduced) =
+                                projector.try_swiglu_ranked(jobs, sum, rows.cancelled)?
+                            else {
+                                return Ok(false);
+                            };
+                            if reduced.len() != dst.len() {
+                                return Err(Error::State("invalid ranked expert output".into()));
+                            }
+                            dst.copy_from_slice(&reduced);
+                            Ok(true)
+                        })? {
+                            return Ok(());
+                        }
+                    }
+                    if ranked.is_none() {
+                        ranked = Some(zeros(dst.len() * k)?);
+                    }
+                    self.project_batches(
+                        rows,
+                        c,
+                        projector,
+                        groups,
+                        ranked.as_mut().unwrap(),
+                        &mut weights,
+                    )
+                },
+            )?;
+            if let Some(ranked) = ranked {
+                projector.transform(
+                    WindowTransform::RankedSum {
+                        width,
+                        ranks: k,
+                        rows: &ranked,
+                        weights: &weights,
+                        shared,
+                        gate,
+                        output: dst,
+                    },
+                    rows.cancelled,
+                )?;
+            }
+            check_cancelled(rows.cancelled)?;
+        }
         finite(&output)?;
         Ok(output)
     }
@@ -351,7 +424,23 @@ impl Experts {
         weights: &mut [f32],
     ) -> Result<()> {
         if groups.len() > 1 {
-            if self.try_project_batch(rows, c, projector, groups, ranked, weights)? {
+            if self.with_jobs(rows, c, groups, |jobs| {
+                let outputs = projector.try_swiglu_batch(jobs, rows.cancelled)?;
+                check_cancelled(rows.cancelled)?;
+                let Some(outputs) = outputs else {
+                    return Ok(false);
+                };
+                if outputs.len() != groups.len() {
+                    return Err(Error::State("invalid Qwen4 expert batch size".into()));
+                }
+                for (group, output) in groups.iter().zip(&outputs) {
+                    if !crate::all_finite_f32(output) {
+                        return Err(Error::State("invalid Qwen4 projected expert".into()));
+                    }
+                    group.scatter(output, ranked, weights)?;
+                }
+                Ok(true)
+            })? {
                 return Ok(());
             }
             // The selected row count, not just the number of distinct experts,
@@ -372,14 +461,12 @@ impl Experts {
         Ok(())
     }
 
-    fn try_project_batch(
+    fn with_jobs(
         &self,
         rows: &Rows<'_, '_>,
         c: &TextConfig,
-        projector: &dyn WindowProjector,
         groups: &[ExpertGroup<'_>],
-        ranked: &mut [f32],
-        weights: &mut [f32],
+        apply: impl FnOnce(&[WindowSwiGlu<'_>]) -> Result<bool>,
     ) -> Result<bool> {
         check_cancelled(rows.cancelled)?;
         // All down rows coexist until scatter. Only discontiguous groups
@@ -433,21 +520,7 @@ impl Experts {
             )?);
         }
         check_cancelled(rows.cancelled)?;
-        let outputs = projector.try_swiglu_batch(&jobs, rows.cancelled)?;
-        check_cancelled(rows.cancelled)?;
-        let Some(outputs) = outputs else {
-            return Ok(false);
-        };
-        if outputs.len() != groups.len() {
-            return Err(Error::State("invalid Qwen4 expert batch size".into()));
-        }
-        for (group, output) in groups.iter().zip(&outputs) {
-            if !crate::all_finite_f32(output) {
-                return Err(Error::State("invalid Qwen4 projected expert".into()));
-            }
-            group.scatter(output, ranked, weights)?;
-        }
-        Ok(true)
+        apply(&jobs)
     }
 
     fn project_group(
