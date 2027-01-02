@@ -294,18 +294,41 @@ identities and historical evidence while migrating actual consumers.
   approval is not an opt-out. Isolate genuinely different semantics; preserve
   all compatible work and the original safety and numerical contracts. Follow
   the [composition review](.agents/plans/pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md#fast-path-composition).
-- **Largest losses first.** Rank matched workloads by excess wall time, locate
-  the dominant cost and fix it at the shared owner. Remeasure and re-rank after
-  each substantial batch before tackling smaller wins. Check the actual selected
-  path and affected previous wins; correctness alone does not establish reuse
-  or performance. Claim speedups only where measured.
-- **Recheck direction during long runs.** Ask whether the next action measures,
-  removes or validates the largest outstanding cost. If not, redirect. If
-  attribution is missing, measure first; if blocked, name the blocker and take
-  the largest unblocked cost. Recheck whole-path reuse at the same time.
+- **Start from the winning peer.** Before choosing optimizations, state the
+  fastest matched llama.cpp or vLLM result and the excess seconds before and
+  after first text. Inspect how the winner does the work: actual backend,
+  batching, packing, kernels, data reuse and scheduling. Distinguish observed
+  execution from source-based hypotheses. Adapt compatible techniques at the
+  shared owner. Choose a batch that can close a substantial part of the gap;
+  rethink the approach if it cannot. Include small wins without letting them
+  drive the plan. Self-comparisons diagnose changes, not competitiveness.
+  If a matched peer is missing, say so; don't substitute a different workload.
+- **Implement in bulk before testing.** For every performance pass, use
+  existing profiles, plans, past results and remembered lessons to choose a
+  substantial series of compatible, high-confidence improvements. Start with
+  the largest excess seconds on matched real workloads. Fix shared operations,
+  their connections and affected callers together. Keep implementing while
+  known, in-scope wins remain; don’t stop just because a change is runnable.
+  **Never benchmark just one or two implementations** unless the user
+  specifically requests that benchmark or explicitly assigns a single
+  implementation. Files, helpers, formats and call sites don’t count as
+  separate optimizations. Don’t pad the batch with unrelated changes.
+- **One validation batch.** Defer routine builds, tests, profiles, real-model
+  runs and benchmarks until the series is assembled. During implementation,
+  use a narrow non-benchmark check only to unblock a concrete problem. Reuse
+  valid evidence. Combine correctness, lifetime, serving and matched performance
+  checks, then run the required final gate. Fix related failures together and
+  rerun affected coverage. Verify selected paths and prior wins, report only
+  measured gains and re-rank by remaining excess time at the batch boundary.
+- **Recheck direction during long runs.** Ask which known costs the current
+  batch removes and whether all compatible callers share the fast path.
+  Don’t turn a reminder, stale measurement or checkpoint into a benchmark
+  trigger. Queue missing attribution for the combined run; if blocked, name
+  the blocker and continue with the largest unblocked work.
   [Pi](.pi/extensions/zerogravity.ts) prompts on the first active request,
   after compaction or branch changes, then every 12 requests or 10 minutes
-  (whichever comes first, on the next request). No idle wakeups or extra reports.
+  (whichever comes first, on the next request). This strategy reminder is
+  separate from the active job watchdog below.
 - **Compound small wins.** Accept repeatable net-positive optimizations even
   when individually small, especially simpler shared primitives and lower
   dispatch, bandwidth or allocation overhead. Select by actual regime; a
@@ -335,11 +358,11 @@ identities and historical evidence while migrating actual consumers.
   actual losses and correctness failures. Preserve original numerical,
   source, ownership, admission and completion contracts. See
   [workload policy](tools/serve-workloads/README.md).
-- **Get matched vLLM feedback early.** Benchmark a completed,
-  correctness-qualified path as soon as a matched comparison is possible. Don’t
-  wait for unrelated models, backends, continuous batching or text fixtures that
-  don’t close a concrete gap. Report the measured scope, missing comparisons and
-  losses. Early feedback does not replace final qualification.
+- **Matched feedback at batch boundaries.** Include comparable vLLM and
+  llama.cpp workloads in the first applicable combined run after correctness
+  qualification. Don’t wait for unrelated models or fixtures. Report scope,
+  missing comparisons and losses. This does not override the batching rule
+  or replace final qualification.
 - **Policy limits are not performance results.** A test/runtime software
   refusal leaves a candidate unmeasured. Fix bounded policy constraints
   when authorized while preserving actual admission and ownership; if
@@ -384,6 +407,25 @@ identities and historical evidence while migrating actual consumers.
   stop. Summarize each phase briefly and continue without waiting for a
   prompt. Keep jobs supervised and respect authorization and process limits.
   Do not split helpers or checks into artificial acceptance milestones.
+- **Supervise through shutdown.** Prefer short, separately bounded jobs.
+  Before launching longer work, arrange active checks at most 20 minutes
+  apart; use independent checks at most 10 minutes apart for remote,
+  profiling or other risky work. Check real progress, local and remote
+  children, log growth, free space and resource release. Keep supervision
+  alive through handoff and shutdown. Never block these checks on `attach`,
+  a timeout parameter, a completion notification or a request-only reminder.
+- Bound diagnostic output, reads and shutdown waits **on the execution
+  host**. Use [the serving lifecycle](tools/serve-lifecycle.py) for owned
+  comparisons; reuse `BoundedLog` (≤8 MiB) for diagnostic children. No
+  uncapped file redirection, whole-log reads, unbounded `wait()` or reused
+  scratch launchers without these safeguards. Report stalled shutdown within
+  60 seconds. No follow-on jobs after stalled progress or incomplete
+  retirement. Get explicit approval before termination or deletion.
+- The [project Pi watchdog](.pi/extensions/zerogravity.ts) blocks `jobs
+  attach` and wakes the agent every eight minutes for tracked background
+  jobs. Review `jobs list`, then check the execution host. It does not
+  survive Pi exit or replace independent monitoring of remote children.
+  No long jobs if monitoring is unavailable.
 - Work in substantial end-to-end units with a concrete user-visible outcome.
   Bindings, readers, helpers and individual layers are usually internal steps,
   not separate acceptance phases or coordination cycles. Isolate a component
